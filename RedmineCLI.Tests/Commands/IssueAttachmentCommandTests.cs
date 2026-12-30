@@ -46,8 +46,7 @@ public class IssueAttachmentCommandTests
         var profile = new RedmineCLI.Models.Profile
         {
             Name = "default",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-api-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync().Returns(Task.FromResult<RedmineCLI.Models.Profile?>(profile));
 

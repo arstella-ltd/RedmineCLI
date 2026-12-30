@@ -6,6 +6,7 @@ using FluentAssertions;
 using RedmineCLI.Exceptions;
 using RedmineCLI.Models;
 using RedmineCLI.Services;
+using RedmineCLI.Tests.TestInfrastructure;
 
 using VYaml.Serialization;
 
@@ -58,7 +59,6 @@ public class ConfigServiceTests
                 {
                     Name = "default",
                     Url = "https://redmine.example.com",
-                    ApiKey = "test-api-key",
                     DefaultProject = "test-project"
                 }
             }
@@ -73,9 +73,9 @@ public class ConfigServiceTests
         savedContent.Should().NotBeNullOrEmpty();
 
         // Verify the file contains expected content (YAML format)
-        savedContent.Should().Contain("currentProfile: default");
+        savedContent.Should().Contain("current_profile: default");
         savedContent.Should().Contain("profiles:");
-        savedContent.Should().Contain("name: default");
+        savedContent.Should().Contain("  default:");
         savedContent.Should().Contain("url: \"https://redmine.example.com\"");
     }
 
@@ -92,7 +92,7 @@ public class ConfigServiceTests
 
         // Assert
         await act.Should().ThrowAsync<ValidationException>()
-            .WithMessage("設定ファイルの読み込みに失敗しました*");
+            .WithMessage("Failed to load configuration file*");
     }
 
     [Fact]
@@ -104,8 +104,8 @@ public class ConfigServiceTests
             CurrentProfile = "default",
             Profiles = new Dictionary<string, Profile>
             {
-                ["default"] = new Profile { Name = "default", Url = "https://redmine1.com", ApiKey = "key1" },
-                ["production"] = new Profile { Name = "production", Url = "https://redmine2.com", ApiKey = "key2" }
+                ["default"] = new Profile { Name = "default", Url = "https://redmine1.com" },
+                ["production"] = new Profile { Name = "production", Url = "https://redmine2.com" }
             }
         };
         await _configService.SaveConfigAsync(config);
@@ -127,7 +127,7 @@ public class ConfigServiceTests
             CurrentProfile = "default",
             Profiles = new Dictionary<string, Profile>
             {
-                ["default"] = new Profile { Name = "default", Url = "https://redmine1.com", ApiKey = "key1" }
+                ["default"] = new Profile { Name = "default", Url = "https://redmine1.com" }
             }
         };
         await _configService.SaveConfigAsync(config);
@@ -136,7 +136,6 @@ public class ConfigServiceTests
         {
             Name = "staging",
             Url = "https://staging.redmine.com",
-            ApiKey = "staging-key",
             DefaultProject = "staging-project"
         };
 
@@ -158,7 +157,7 @@ public class ConfigServiceTests
             CurrentProfile = "default",
             Profiles = new Dictionary<string, Profile>
             {
-                ["default"] = new Profile { Name = "default", Url = "https://redmine1.com", ApiKey = "key1" }
+                ["default"] = new Profile { Name = "default", Url = "https://redmine1.com" }
             }
         };
         await _configService.SaveConfigAsync(config);
@@ -166,8 +165,7 @@ public class ConfigServiceTests
         var duplicateProfile = new Profile
         {
             Name = "default",
-            Url = "https://another.redmine.com",
-            ApiKey = "another-key"
+            Url = "https://another.redmine.com"
         };
 
         // Act
@@ -175,74 +173,179 @@ public class ConfigServiceTests
 
         // Assert
         await act.Should().ThrowAsync<ValidationException>()
-            .WithMessage("プロファイル 'default' は既に存在します");
+            .WithMessage("Profile 'default' already exists");
     }
 
     [Fact]
-    public async Task EncryptApiKey_Should_NotStorePlainText_When_Saving()
+    public async Task SaveConfig_Should_KeepAllProfileSettings()
     {
         // Arrange
-        var plainApiKey = "my-secret-api-key";
-        var config = new Config
+        var profile = new Profile
         {
-            CurrentProfile = "secure",
-            Profiles = new Dictionary<string, Profile>
-            {
-                ["secure"] = new Profile
-                {
-                    Name = "secure",
-                    Url = "https://secure.redmine.com",
-                    ApiKey = plainApiKey
-                }
-            }
+            Name = "work",
+            Url = "https://example.com/redmine",
+            AuthStorage = AuthStorage.File,
+            UserName = "jdoe",
+            DefaultProject = "main",
+            TimeFormat = TimeFormat.Utc,
+            OutputFormat = "json"
         };
 
         // Act
-        await _configService.SaveConfigAsync(config);
+        await _configService.SaveConfigAsync(new Config { CurrentProfile = "work", Profiles = new() { ["work"] = profile } });
 
         // Assert
-        var savedContent = await _fileSystem.File.ReadAllTextAsync(_configPath);
-
-        if (Environment.OSVersion.Platform == PlatformID.Win32NT)
-        {
-            // On Windows, API key should be encrypted
-            savedContent.Should().NotContain(plainApiKey);
-            savedContent.Should().Contain("apiKey:"); // But should have an apiKey field
-        }
-        else
-        {
-            // On non-Windows, API key is base64 encoded
-            savedContent.Should().NotContain(plainApiKey);
-            var base64Key = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(plainApiKey));
-            savedContent.Should().Contain(base64Key);
-        }
+        (await _configService.GetActiveProfileAsync()).Should().BeEquivalentTo(profile);
+        var yaml = await _fileSystem.File.ReadAllTextAsync(_configPath);
+        yaml.Should().Contain("current_profile: work").And.Contain("auth_storage: file").And.Contain("user_name: jdoe")
+            .And.Contain("time_format: utc").And.Contain("output_format: json");
     }
 
     [Fact]
-    public async Task DecryptApiKey_Should_ReturnOriginalValue_When_Loading()
+    public async Task LoadConfig_Should_UseDefaults_When_OptionalKeysAreMissing()
     {
         // Arrange
-        var originalApiKey = "my-secret-api-key";
-        var config = new Config
-        {
-            CurrentProfile = "secure",
-            Profiles = new Dictionary<string, Profile>
-            {
-                ["secure"] = new Profile
-                {
-                    Name = "secure",
-                    Url = "https://secure.redmine.com",
-                    ApiKey = originalApiKey
-                }
-            }
-        };
+        _fileSystem.AddFile(_configPath, new MockFileData("current_profile: work\nprofiles:\n  work:\n    url: https://example.com\n"));
 
         // Act
-        await _configService.SaveConfigAsync(config);
-        var loadedConfig = await _configService.LoadConfigAsync();
+        var config = await _configService.LoadConfigAsync();
 
         // Assert
-        loadedConfig.Profiles["secure"].ApiKey.Should().Be(originalApiKey);
+        config.Profiles["work"].Should().BeEquivalentTo(new Profile { Name = "work", Url = "https://example.com" });
+        config.Preferences.Should().BeEquivalentTo(new Preferences());
+    }
+
+    [Fact]
+    public async Task LoadConfig_Should_UseDefaults_When_PreferencesArePartial()
+    {
+        // Arrange
+        _fileSystem.AddFile(_configPath, new MockFileData("preferences:\n  page_size: 50\n  time:\n    format: utc\n"));
+
+        // Act
+        var config = await _configService.LoadConfigAsync();
+
+        // Assert
+        config.CurrentProfile.Should().Be("default");
+        config.Profiles.Should().BeEmpty();
+        config.Preferences.Should().BeEquivalentTo(new Preferences { PageSize = 50, Time = new TimeSettings { Format = "utc" } });
+    }
+
+    [Fact]
+    public async Task LoadConfig_Should_ReadLegacyFormatWithoutKeepingApiKey()
+    {
+        // Arrange
+        _fileSystem.AddFile(_configPath, new MockFileData("""
+            currentProfile: work
+            profiles:
+              work:
+                name: work
+                url: "https://example.com"
+                apiKey: bGVnYWN5LXNlY3JldA==
+                defaultProject: main
+                userName: jdoe
+                TimeFormat: absolute
+                outputFormat: json
+                preferences: null
+            preferences:
+              defaultFormat: table
+              pageSize: 50
+              useColors: true
+              dateFormat: "yyyy-MM-dd"
+              editor: vim
+              timeFormat: "HH:mm"
+              time:
+                format: utc
+                timezone: system
+            """));
+
+        // Act
+        var config = await _configService.LoadConfigAsync();
+        await _configService.SaveConfigAsync(config);
+
+        // Assert
+        config.CurrentProfile.Should().Be("work");
+        config.Profiles["work"].Should().BeEquivalentTo(new Profile
+        {
+            Name = "work",
+            Url = "https://example.com",
+            DefaultProject = "main",
+            UserName = "jdoe",
+            TimeFormat = TimeFormat.Absolute,
+            OutputFormat = "json"
+        });
+        config.Preferences.PageSize.Should().Be(50);
+        config.Preferences.Time.Format.Should().Be("utc");
+        (await _fileSystem.File.ReadAllTextAsync(_configPath)).Should().NotContain("bGVnYWN5LXNlY3JldA==");
+    }
+
+    [Fact]
+    public async Task SaveConfig_Should_WriteSharedKeysAtTopLevelWithoutPreferences()
+    {
+        // Arrange
+        _fileSystem.AddFile(_configPath, new MockFileData("""
+            current_profile: work
+            profiles:
+              work:
+                url: https://example.com
+                default_project: main
+            preferences:
+              default_format: json
+              page_size: 50
+              editor: vim
+              time:
+                format: utc
+                timezone: Asia/Tokyo
+            """));
+
+        // Act
+        var config = await _configService.LoadConfigAsync();
+        await _configService.SaveConfigAsync(config);
+
+        // Assert
+        var lines = (await _fileSystem.File.ReadAllTextAsync(_configPath)).ReplaceLineEndings("\n").Split('\n');
+        lines.Should().Contain(["time_format: utc", "output_format: json", "page_size: 50", "    default_project: main"]);
+        lines.Should().NotContain(line => line.StartsWith("preferences"));
+        var reloaded = await _configService.LoadConfigAsync();
+        reloaded.Preferences.Should().BeEquivalentTo(config.Preferences);
+    }
+
+    [Fact]
+    public async Task LoadConfig_Should_ReadFileWrittenByOtherImplementations()
+    {
+        // Arrange
+        _fileSystem.AddFile(_configPath, new MockFileData("""
+            current_profile: "work"
+            time_format: "absolute"
+            output_format: "json"
+            page_size: 7
+            profiles:
+              "work":
+                url: "https://example.com"
+                auth_storage: "file"
+                default_project: "main"
+            """));
+
+        // Act
+        var config = await _configService.LoadConfigAsync();
+
+        // Assert
+        config.Preferences.Time.Format.Should().Be("absolute");
+        config.Preferences.DefaultFormat.Should().Be("json");
+        config.Preferences.PageSize.Should().Be(7);
+        config.Profiles["work"].DefaultProject.Should().Be("main");
+    }
+
+    [Fact]
+    public async Task LoadConfig_Should_RejectUnknownAuthStorage()
+    {
+        // Arrange
+        _fileSystem.AddFile(_configPath, new MockFileData("current_profile: a\nprofiles:\n  a:\n    url: https://example.com\n    auth_storage: typo\n"));
+
+        // Act
+        var act = () => _configService.LoadConfigAsync();
+
+        // Assert
+        await act.Should().ThrowAsync<ValidationException>().WithMessage("*Unknown auth_storage 'typo'*");
     }
 
     [Fact]
@@ -254,8 +357,8 @@ public class ConfigServiceTests
             CurrentProfile = "production",
             Profiles = new Dictionary<string, Profile>
             {
-                ["default"] = new Profile { Name = "default", Url = "https://default.redmine.com", ApiKey = "default-key" },
-                ["production"] = new Profile { Name = "production", Url = "https://prod.redmine.com", ApiKey = "prod-key" }
+                ["default"] = new Profile { Name = "default", Url = "https://default.redmine.com" },
+                ["production"] = new Profile { Name = "production", Url = "https://prod.redmine.com" }
             }
         };
         await _configService.SaveConfigAsync(config);
@@ -278,7 +381,7 @@ public class ConfigServiceTests
             CurrentProfile = "",
             Profiles = new Dictionary<string, Profile>
             {
-                ["default"] = new Profile { Name = "default", Url = "https://default.redmine.com", ApiKey = "default-key" }
+                ["default"] = new Profile { Name = "default", Url = "https://default.redmine.com" }
             }
         };
         await _configService.SaveConfigAsync(config);
@@ -299,7 +402,7 @@ public class ConfigServiceTests
             CurrentProfile = "nonexistent",
             Profiles = new Dictionary<string, Profile>
             {
-                ["default"] = new Profile { Name = "default", Url = "https://default.redmine.com", ApiKey = "default-key" }
+                ["default"] = new Profile { Name = "default", Url = "https://default.redmine.com" }
             }
         };
         await _configService.SaveConfigAsync(config);
@@ -320,8 +423,8 @@ public class ConfigServiceTests
             CurrentProfile = "default",
             Profiles = new Dictionary<string, Profile>
             {
-                ["default"] = new Profile { Name = "default", Url = "https://default.redmine.com", ApiKey = "default-key" },
-                ["production"] = new Profile { Name = "production", Url = "https://prod.redmine.com", ApiKey = "prod-key" }
+                ["default"] = new Profile { Name = "default", Url = "https://default.redmine.com" },
+                ["production"] = new Profile { Name = "production", Url = "https://prod.redmine.com" }
             }
         };
         await _configService.SaveConfigAsync(config);
@@ -344,8 +447,8 @@ public class ConfigServiceTests
             CurrentProfile = "production",
             Profiles = new Dictionary<string, Profile>
             {
-                ["default"] = new Profile { Name = "default", Url = "https://default.redmine.com", ApiKey = "default-key" },
-                ["production"] = new Profile { Name = "production", Url = "https://prod.redmine.com", ApiKey = "prod-key" }
+                ["default"] = new Profile { Name = "default", Url = "https://default.redmine.com" },
+                ["production"] = new Profile { Name = "production", Url = "https://prod.redmine.com" }
             }
         };
         await _configService.SaveConfigAsync(config);
@@ -368,7 +471,7 @@ public class ConfigServiceTests
             CurrentProfile = "default",
             Profiles = new Dictionary<string, Profile>
             {
-                ["default"] = new Profile { Name = "default", Url = "https://default.redmine.com", ApiKey = "default-key" }
+                ["default"] = new Profile { Name = "default", Url = "https://default.redmine.com" }
             }
         };
         await _configService.SaveConfigAsync(config);
@@ -391,7 +494,7 @@ public class ConfigServiceTests
             CurrentProfile = "default",
             Profiles = new Dictionary<string, Profile>
             {
-                ["default"] = new Profile { Name = "default", Url = "https://default.redmine.com", ApiKey = "default-key" }
+                ["default"] = new Profile { Name = "default", Url = "https://default.redmine.com" }
             }
         };
         await _configService.SaveConfigAsync(config);
@@ -401,7 +504,7 @@ public class ConfigServiceTests
 
         // Assert
         await act.Should().ThrowAsync<ValidationException>()
-            .WithMessage("プロファイル 'nonexistent' が見つかりません");
+            .WithMessage("Profile 'nonexistent' not found");
     }
 
     [Fact]
@@ -417,7 +520,6 @@ public class ConfigServiceTests
                 {
                     Name = "default",
                     Url = "https://default.redmine.com",
-                    ApiKey = "default-key",
                     Preferences = new Preferences()
                 }
             }
@@ -445,7 +547,6 @@ public class ConfigServiceTests
                 {
                     Name = "default",
                     Url = "https://default.redmine.com",
-                    ApiKey = "default-key",
                     Preferences = new Preferences()
                 }
             }
@@ -473,7 +574,6 @@ public class ConfigServiceTests
                 {
                     Name = "default",
                     Url = "https://default.redmine.com",
-                    ApiKey = "default-key",
                     Preferences = new Preferences()
                 }
             }
@@ -501,7 +601,6 @@ public class ConfigServiceTests
                 {
                     Name = "default",
                     Url = "https://default.redmine.com",
-                    ApiKey = "default-key",
                     Preferences = new Preferences()
                 }
             }
@@ -529,7 +628,6 @@ public class ConfigServiceTests
                 {
                     Name = "default",
                     Url = "https://default.redmine.com",
-                    ApiKey = "default-key",
                     Preferences = new Preferences()
                 }
             }
@@ -557,7 +655,6 @@ public class ConfigServiceTests
                 {
                     Name = "default",
                     Url = "https://default.redmine.com",
-                    ApiKey = "default-key",
                     Preferences = new Preferences()
                 }
             }
@@ -585,7 +682,6 @@ public class ConfigServiceTests
                 {
                     Name = "default",
                     Url = "https://default.redmine.com",
-                    ApiKey = "default-key",
                     Preferences = new Preferences()
                 }
             }
@@ -616,7 +712,7 @@ public class ConfigServiceTests
 
         // Assert
         await act.Should().ThrowAsync<ValidationException>()
-            .WithMessage("アクティブなプロファイルが設定されていません");
+            .WithMessage("No active profile is configured");
     }
 
     [Fact]
@@ -632,7 +728,6 @@ public class ConfigServiceTests
                 {
                     Name = "default",
                     Url = "https://default.redmine.com",
-                    ApiKey = "default-key",
                     Preferences = null
                 }
             }
@@ -657,7 +752,7 @@ public class ConfigServiceTests
             CurrentProfile = "default",
             Profiles = new Dictionary<string, Profile>
             {
-                ["default"] = new Profile { Name = "default", Url = "https://test.com", ApiKey = "key" }
+                ["default"] = new Profile { Name = "default", Url = "https://test.com" }
             }
         };
 
@@ -672,7 +767,7 @@ public class ConfigServiceTests
 
         // Assert
         await act.Should().ThrowAsync<ValidationException>()
-            .WithMessage("設定ファイルの保存に失敗しました*");
+            .WithMessage("Failed to save configuration file*");
     }
 
     [Fact]
@@ -690,8 +785,7 @@ public class ConfigServiceTests
         var newProfile = new Profile
         {
             Name = "first-profile",
-            Url = "https://first.redmine.com",
-            ApiKey = "first-key"
+            Url = "https://first.redmine.com"
         };
 
         // Act
@@ -712,7 +806,7 @@ public class ConfigServiceTests
             CurrentProfile = "default",
             Profiles = new Dictionary<string, Profile>
             {
-                ["default"] = new Profile { Name = "default", Url = "https://test.com", ApiKey = "key" }
+                ["default"] = new Profile { Name = "default", Url = "https://test.com" }
             }
         };
         await _configService.SaveConfigAsync(config);
@@ -722,7 +816,7 @@ public class ConfigServiceTests
 
         // Assert
         await act.Should().ThrowAsync<ValidationException>()
-            .WithMessage("プロファイル 'nonexistent' が見つかりません");
+            .WithMessage("Profile 'nonexistent' not found");
     }
 
     [Fact]
@@ -732,8 +826,7 @@ public class ConfigServiceTests
         var profileWithEmptyName = new Profile
         {
             Name = "",
-            Url = "https://test.com",
-            ApiKey = "key"
+            Url = "https://test.com"
         };
 
         // Act
@@ -741,6 +834,36 @@ public class ConfigServiceTests
 
         // Assert
         await act.Should().ThrowAsync<ValidationException>()
-            .WithMessage("プロファイル名は必須です");
+            .WithMessage("Profile name is required");
+    }
+
+    [Theory]
+    [InlineData("https://env.example.com/", "key", "https://env.example.com", null)]
+    [InlineData("https://SAVED.example.com/", "key", "https://saved.example.com", "main")]
+    [InlineData("https://env.example.com", null, "https://saved.example.com", "main")]
+    [InlineData(null, "key", "https://saved.example.com", "main")]
+    public async Task GetActiveProfile_Should_UseEnvironmentUrlOnlyWithEnvironmentKey(
+        string? url, string? apiKey, string expectedUrl, string? expectedProject)
+    {
+        using var _ = new EnvironmentVariableScope("REDMINE_URL", url);
+        using var __ = new EnvironmentVariableScope("REDMINE_API_KEY", apiKey);
+        await _configService.SaveConfigAsync(new Config
+        {
+            Profiles = { ["default"] = new Profile { Name = "default", Url = "https://saved.example.com", DefaultProject = "main" } }
+        });
+
+        var profile = await _configService.GetActiveProfileAsync();
+
+        profile!.Url.Should().Be(expectedUrl);
+        profile.DefaultProject.Should().Be(expectedProject);
+    }
+
+    [Fact]
+    public async Task GetActiveProfile_Should_RejectInvalidEnvironmentUrl()
+    {
+        using var _ = new EnvironmentVariableScope("REDMINE_URL", "not a url");
+        using var __ = new EnvironmentVariableScope("REDMINE_API_KEY", "key");
+
+        await _configService.Invoking(s => s.GetActiveProfileAsync()).Should().ThrowAsync<ValidationException>().WithMessage("REDMINE_URL is invalid*");
     }
 }

@@ -902,7 +902,7 @@ public class IssueCommandTests
     public async Task List_Should_OpenBrowser_When_WebOptionIsSet()
     {
         // Arrange
-        var profile = new Profile { Url = "https://redmine.example.com", ApiKey = "test-key" };
+        var profile = new Profile { Url = "https://redmine.example.com" };
         _configService.GetActiveProfileAsync().Returns(Task.FromResult<Profile?>(profile));
 
         // Act
@@ -1307,6 +1307,24 @@ public class IssueCommandTests
         result.Should().Be(1);
         await _redmineService.DidNotReceive().GetVersionsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
         await _redmineService.DidNotReceive().GetIssuesAsync(Arg.Any<IssueFilter>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public void BrowserStartInfo_Should_PassUrlAsSingleValueWithoutCommandShell()
+    {
+        const string url = "https://redmine.example.com/issues?a=1&b=2";
+
+        var startInfo = IssueCommand.CreateBrowserStartInfo(url);
+
+        if (OperatingSystem.IsWindows())
+        {
+            startInfo.UseShellExecute.Should().BeTrue();
+            startInfo.FileName.Should().Be(url);
+        }
+        else
+        {
+            startInfo.ArgumentList.Should().Equal(url);
+        }
     }
 
     [Fact]
@@ -1786,7 +1804,7 @@ public class IssueCommandTests
     {
         // Arrange
         var issueId = 123;
-        var profile = new Profile { Url = "https://redmine.example.com", ApiKey = "test-key" };
+        var profile = new Profile { Url = "https://redmine.example.com" };
         _configService.GetActiveProfileAsync().Returns(Task.FromResult<Profile?>(profile));
 
         // Act

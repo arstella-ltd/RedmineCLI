@@ -182,7 +182,7 @@ await configService.Received(1).SaveConfigAsync(Arg.Any<Config>());
 // 特定の条件での検証
 await configService.Received(1).SaveConfigAsync(Arg.Is<Config>(c =>
     c.Profiles.ContainsKey("default") &&
-    c.Profiles["default"].ApiKey == "test-key"));
+    c.Profiles["default"].Url == "https://redmine.example.com"));
 ```
 
 ## テストの命名規則

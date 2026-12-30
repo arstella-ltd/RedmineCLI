@@ -153,7 +153,7 @@ public class IssueCloseCommandTests
             .Returns(Task.FromResult(statuses));
         _redmineService.GetIssueAsync(123, false, Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(currentIssue));
-        _redmineService.UpdateIssueAsync(123, null, "5", null, null, 100, Arg.Any<CancellationToken>())
+        _redmineService.UpdateIssueAsync(123, null, "5", null, null, 100, Arg.Any<CancellationToken>(), Arg.Any<IssueAdditionalFields?>())
             .Returns(Task.FromResult(updatedIssue));
 
         // Act
@@ -161,7 +161,9 @@ public class IssueCloseCommandTests
 
         // Assert
         result.Should().Be(0);
-        await _redmineService.Received(1).AddCommentAsync(123, message, Arg.Any<CancellationToken>());
+        await _redmineService.Received(1).UpdateIssueAsync(
+            123, null, "5", null, null, 100, Arg.Any<CancellationToken>(), new IssueAdditionalFields(Notes: message));
+        await _redmineService.DidNotReceive().AddCommentAsync(Arg.Any<int>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -479,6 +481,7 @@ public class IssueCloseCommandTests
 
         // Assert
         result.Should().Be(0);
-        _jsonFormatter.Received(1).FormatObject(Arg.Any<object>());
+        _jsonFormatter.Received(1).FormatCloseResult(Arg.Is<IssueCloseResult>(r =>
+            r.Closed.Single() == new IssueCloseResult.ClosedIssue(123, "Test Issue", "Closed", 100) && r.Errors.Count == 0));
     }
 }

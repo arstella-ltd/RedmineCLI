@@ -124,7 +124,7 @@ public class ProgramTests
             "ConfigureServices",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
 
-        configureServicesMethod!.Invoke(null, new object[] { services });
+        configureServicesMethod!.Invoke(null, new object[] { services, false });
 
         var serviceProvider = services.BuildServiceProvider();
 
@@ -138,6 +138,13 @@ public class ProgramTests
         serviceProvider.GetService<ILogger<IssueCommand>>().Should().NotBeNull();
     }
 
+
+    [Fact]
+    public async Task Main_Should_ReturnExitCodeOfCommand()
+    {
+        (await Program.Main(["config", "get", "unknown.key"])).Should().Be(1);
+        (await Program.Main(["--help"])).Should().Be(0);
+    }
 
     [Fact]
     public async Task Main_Should_ReturnNonZero_When_NoArguments()

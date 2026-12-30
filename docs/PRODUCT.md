@@ -28,7 +28,6 @@ GitHub CLIの設計思想を踏襲し、プロジェクト全体の状況把握�
 - 画像参照のカラーハイライト表示（視認性向上）
 - LLMs.txt標準に準拠したAIエージェント向け情報出力（llmsコマンド）
 - ユーザー、プロジェクト、ステータスの一覧表示機能（user list、project list、status list）
-- Model Context Protocol（MCP）サーバー機能（AIエージェントとの統合）
 
 ## ユーザー体験目標
 
@@ -46,8 +45,8 @@ Claude CodeなどのAIエージェントと統合し、AIによるチケット�
 
 ## 技術的アプローチ
 
-.NET 9を基盤として、Native AOTでコンパイルされた高速起動可能（15ms）なネイティブバイナリとして配布します。
-Redmine REST API v3.0以上との通信にはHttpClientFactoryを使用し、Pollyによるリトライポリシーで安定性を確保します。
+.NET 10を基盤として、Native AOTでコンパイルされた高速起動可能（15ms）なネイティブバイナリとして配布します。
+Redmine REST API v3.0以上との通信にはHttpClientFactoryを使用します。
 設定ファイルはYAML形式で管理し、`gh`コマンドと同様の使用感を実現します。
 System.CommandLineによる洗練されたコマンドライン解析と、Spectre.Consoleによる美しいコンソール出力を提供します。
 System.Text.Json Source Generatorsを活用し、リフレクションを排除してAOT互換性とパフォーマンスを両立します。

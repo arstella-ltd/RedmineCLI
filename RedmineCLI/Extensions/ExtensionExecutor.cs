@@ -1,10 +1,11 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 
 using Microsoft.Extensions.Logging;
 
+using RedmineCLI.Credentials;
 using RedmineCLI.Models;
 using RedmineCLI.Services;
+using RedmineCLI.Utils;
 
 namespace RedmineCLI.Extensions;
 
@@ -13,12 +14,18 @@ namespace RedmineCLI.Extensions;
 /// </summary>
 public class ExtensionExecutor : IExtensionExecutor
 {
+    private static readonly string[] _executableSuffixes = OperatingSystem.IsWindows()
+        ? [".exe", ".cmd", ".bat"]
+        : ["", ".sh"];
+
     private readonly IConfigService _configService;
+    private readonly ICredentialService _credentialService;
     private readonly ILogger<ExtensionExecutor> _logger;
 
-    public ExtensionExecutor(IConfigService configService, ILogger<ExtensionExecutor> logger)
+    public ExtensionExecutor(IConfigService configService, ICredentialService credentialService, ILogger<ExtensionExecutor> logger)
     {
         _configService = configService;
+        _credentialService = credentialService;
         _logger = logger;
     }
 
@@ -27,205 +34,109 @@ public class ExtensionExecutor : IExtensionExecutor
         var extensionPath = FindExtension(extensionName);
         if (extensionPath is null)
         {
-            _logger.LogError($"Extension 'redmine-{extensionName}' not found.");
+            ErrorConsole.Error($"Extension 'redmine-{extensionName}' not found.");
             return 1;
         }
 
+        var startInfo = CreateStartInfo(extensionPath, args);
         var config = await _configService.LoadConfigAsync();
-        var profile = config.Profiles.TryGetValue(config.CurrentProfile, out var currentProfile) ? currentProfile : null;
-
-        using var process = new Process();
-        process.StartInfo = new ProcessStartInfo
-        {
-            FileName = extensionPath,
-            Arguments = string.Join(" ", args.Select(arg => arg.Contains(' ') ? $"\"{arg}\"" : arg)),
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-
-        // Set environment variables from current profile
-        if (profile is not null)
-        {
-            SetEnvironmentVariable(process.StartInfo, "REDMINE_URL", profile.Url);
-            SetEnvironmentVariable(process.StartInfo, "REDMINE_API_KEY", profile.ApiKey);
-
-            if (!string.IsNullOrEmpty(profile.UserName))
-                SetEnvironmentVariable(process.StartInfo, "REDMINE_USER", profile.UserName);
-
-            if (!string.IsNullOrEmpty(profile.DefaultProject))
-                SetEnvironmentVariable(process.StartInfo, "REDMINE_PROJECT", profile.DefaultProject);
-
-            SetEnvironmentVariable(process.StartInfo, "REDMINE_TIME_FORMAT", profile.TimeFormat.ToString());
-            SetEnvironmentVariable(process.StartInfo, "REDMINE_OUTPUT_FORMAT", profile.OutputFormat);
-        }
-
-        // Set config directory path
-        var configDir = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "redmine")
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "redmine");
-        SetEnvironmentVariable(process.StartInfo, "REDMINE_CONFIG_DIR", configDir);
+        SetEnvironment(startInfo, await _configService.GetActiveProfileAsync(), config);
 
         try
         {
-            _logger.LogDebug($"Executing extension: {extensionPath} {string.Join(" ", args)}");
-            process.Start();
+            _logger.LogDebug("Executing extension: {ExtensionPath}", extensionPath);
+            using var process = Process.Start(startInfo)!;
             await process.WaitForExitAsync();
             return process.ExitCode;
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, $"Failed to execute extension: {extensionPath}");
+            _logger.LogError(ex, "Failed to execute extension: {ExtensionPath}", extensionPath);
+            ErrorConsole.Error($"Failed to execute extension '{extensionPath}': {ex.Message}");
             return 1;
         }
     }
 
-    public virtual string? FindExtension(string name)
+    public virtual string? FindExtension(string name) =>
+        GetSearchPaths()
+            .SelectMany(directory => _executableSuffixes.Select(suffix => Path.Combine(directory, $"redmine-{name}{suffix}")))
+            .FirstOrDefault(IsExecutable);
+
+    public IEnumerable<string> ListExtensions() =>
+        GetSearchPaths()
+            .Where(Directory.Exists)
+            .SelectMany(directory => Directory.GetFiles(directory, "redmine-*"))
+            .Where(file => _executableSuffixes.Contains(Path.GetExtension(file).ToLowerInvariant()) && IsExecutable(file))
+            .Select(file => Path.GetFileNameWithoutExtension(file)["redmine-".Length..])
+            .Distinct()
+            .Order();
+
+    internal static ProcessStartInfo CreateStartInfo(string extensionPath, string[] args)
     {
-        var extensionName = $"redmine-{name}";
-        var searchPaths = GetSearchPaths();
-
-        foreach (var path in searchPaths)
+        if (OperatingSystem.IsWindows() && Path.GetExtension(extensionPath).ToLowerInvariant() is ".cmd" or ".bat")
         {
-            if (!Directory.Exists(path))
-                continue;
-
-            // Check for extension with platform-specific executable extension
-            var extensions = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
-                ? new[] { ".exe", ".cmd", ".bat" }
-                : new[] { "", ".sh" };
-
-            foreach (var ext in extensions)
+            return new ProcessStartInfo(
+                Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                BatchCommandLine.Build(extensionPath, args))
             {
-                var fullPath = Path.Combine(path, extensionName + ext);
-                if (File.Exists(fullPath))
-                {
-                    // On Unix, check if file is executable
-                    if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && ext == "")
-                    {
-                        try
-                        {
-                            var fileInfo = new UnixFileInfo(fullPath);
-                            if ((fileInfo.FileAccessPermissions & FileAccessPermissions.UserExecute) != 0)
-                                return fullPath;
-                        }
-                        catch
-                        {
-                            // If we can't check permissions, assume it's executable
-                            return fullPath;
-                        }
-                    }
-                    else
-                    {
-                        return fullPath;
-                    }
-                }
-            }
+                UseShellExecute = false
+            };
         }
 
-        return null;
+        return new ProcessStartInfo(extensionPath, args) { UseShellExecute = false };
     }
 
-    public IEnumerable<string> ListExtensions()
+    private void SetEnvironment(ProcessStartInfo startInfo, Profile? profile, Config? config)
     {
-        var extensions = new HashSet<string>();
-        var searchPaths = GetSearchPaths();
+        var environment = startInfo.Environment;
+        environment[ConfigPaths.EnvironmentVariable] = ConfigPaths.Directory;
 
-        foreach (var path in searchPaths)
+        if (profile is null)
+            return;
+
+        environment["REDMINE_URL"] = profile.Url;
+        environment["REDMINE_TIME_FORMAT"] = !string.IsNullOrWhiteSpace(config?.Preferences?.Time?.Format)
+            ? config.Preferences.Time.Format
+            : profile.TimeFormat.ToString();
+        environment["REDMINE_OUTPUT_FORMAT"] = !string.IsNullOrWhiteSpace(config?.Preferences?.DefaultFormat)
+            ? config.Preferences.DefaultFormat
+            : profile.OutputFormat;
+
+        if (!string.IsNullOrEmpty(profile.UserName))
+            environment["REDMINE_USER"] = profile.UserName;
+
+        if (!string.IsNullOrEmpty(profile.DefaultProject))
+            environment["REDMINE_PROJECT"] = profile.DefaultProject;
+
+        try
         {
-            if (!Directory.Exists(path))
-                continue;
-
-            var files = Directory.GetFiles(path, "redmine-*");
-            foreach (var file in files)
-            {
-                var fileName = Path.GetFileNameWithoutExtension(file);
-                if (fileName.StartsWith("redmine-"))
-                {
-                    var extensionName = fileName.Substring("redmine-".Length);
-
-                    // On Windows, check if it's an executable
-                    if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-                    {
-                        var ext = Path.GetExtension(file).ToLowerInvariant();
-                        if (ext == ".exe" || ext == ".cmd" || ext == ".bat")
-                            extensions.Add(extensionName);
-                    }
-                    else
-                    {
-                        // On Unix, check if file is executable
-                        try
-                        {
-                            var fileInfo = new UnixFileInfo(file);
-                            if ((fileInfo.FileAccessPermissions & FileAccessPermissions.UserExecute) != 0)
-                                extensions.Add(extensionName);
-                        }
-                        catch
-                        {
-                            // If we can't check permissions, include it anyway
-                            extensions.Add(extensionName);
-                        }
-                    }
-                }
-            }
+            if (_credentialService.Resolve(profile) is { } apiKey)
+                environment[CredentialService.EnvironmentVariable] = apiKey.Value;
         }
-
-        return extensions.OrderBy(x => x);
-    }
-
-    private IEnumerable<string> GetSearchPaths()
-    {
-        var paths = new List<string>();
-
-        // 1. User extensions directory
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        catch (ApiKeyStoreException ex)
         {
-            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            paths.Add(Path.Combine(localAppData, "redmine", "extensions"));
-        }
-        else
-        {
-            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            paths.Add(Path.Combine(home, ".local", "share", "redmine", "extensions"));
-        }
-
-        // 2. Same directory as RedmineCLI executable
-        var executableDir = AppContext.BaseDirectory;
-        paths.Add(executableDir);
-
-        // 3. PATH environment variable
-        var pathEnv = Environment.GetEnvironmentVariable("PATH");
-        if (!string.IsNullOrEmpty(pathEnv))
-        {
-            var separator = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? ';' : ':';
-            paths.AddRange(pathEnv.Split(separator, StringSplitOptions.RemoveEmptyEntries));
-        }
-
-        return paths;
-    }
-
-    private static void SetEnvironmentVariable(ProcessStartInfo startInfo, string key, string value)
-    {
-        startInfo.Environment[key] = value;
-    }
-
-    // Placeholder for Unix file permissions check
-    // In a real implementation, this would use platform-specific APIs
-    private class UnixFileInfo
-    {
-        public FileAccessPermissions FileAccessPermissions { get; }
-
-        public UnixFileInfo(string path)
-        {
-            // This is a simplified implementation
-            // In reality, we'd use P/Invoke or a library to check Unix permissions
-            FileAccessPermissions = FileAccessPermissions.UserExecute;
+            // API キーを使わない拡張機能もあるため、実行は続ける
+            ErrorConsole.Warning($"Running the extension without {CredentialService.EnvironmentVariable}. {ex.Message}");
         }
     }
 
-    [Flags]
-    private enum FileAccessPermissions
+    private static bool IsExecutable(string path) =>
+        File.Exists(path) &&
+        (OperatingSystem.IsWindows() || (File.GetUnixFileMode(path) & UnixFileMode.UserExecute) != 0);
+
+    private static IEnumerable<string> GetSearchPaths()
     {
-        None = 0,
-        UserExecute = 0x40
+        // 1. ユーザーの拡張機能ディレクトリ
+        yield return OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "redmine", "extensions")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "redmine", "extensions");
+
+        // 2. redmine の実行ファイルと同じディレクトリ
+        yield return AppContext.BaseDirectory;
+
+        // 3. PATH
+        var path = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (var directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            yield return directory;
     }
 }

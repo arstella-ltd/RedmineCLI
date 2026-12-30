@@ -466,38 +466,6 @@ public class RedmineServiceTests
     }
 
     [Fact]
-    public async Task TestConnectionAsync_Should_CallApiClient()
-    {
-        // Arrange
-        _mockApiClient.TestConnectionAsync(Arg.Any<CancellationToken>())
-            .Returns(true);
-
-        // Act
-        var result = await _sut.TestConnectionAsync();
-
-        // Assert
-        result.Should().BeTrue();
-        await _mockApiClient.Received(1).TestConnectionAsync(Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task TestConnectionAsync_WithCredentials_Should_CallApiClient()
-    {
-        // Arrange
-        const string url = "https://example.com";
-        const string apiKey = "test-key";
-        _mockApiClient.TestConnectionAsync(url, apiKey, Arg.Any<CancellationToken>())
-            .Returns(true);
-
-        // Act
-        var result = await _sut.TestConnectionAsync(url, apiKey);
-
-        // Assert
-        result.Should().BeTrue();
-        await _mockApiClient.Received(1).TestConnectionAsync(url, apiKey, Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
     public async Task GetPrioritiesAsync_Should_ReturnPriorities_When_Called()
     {
         // Arrange
@@ -641,5 +609,75 @@ public class RedmineServiceTests
 
         // Assert
         await _mockApiClient.Received(1).AddCommentAsync(issueId, comment, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task CreateIssueAsync_Should_ResolveNamesToIds()
+    {
+        // Arrange
+        ArrangeMasterData();
+
+        // Act
+        await _sut.CreateIssueAsync("5", "Subject", assigneeIdOrUsername: "jdoe",
+            additionalFields: new IssueAdditionalFields(Tracker: "bug", Priority: "high", Version: "v1.0"));
+
+        // Assert
+        await _mockApiClient.Received(1).CreateIssueAsync(
+            Arg.Is<Issue>(i => i.Project!.Id == 5 && i.AssignedTo!.Id == 7 && i.Tracker!.Id == 2 && i.Priority!.Id == 3 && i.FixedVersion!.Id == 4),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task UpdateIssueAsync_Should_LeaveSubjectUnset_When_NotSpecified()
+    {
+        // Act
+        await _sut.UpdateIssueAsync(10, statusIdOrName: "2");
+
+        // Assert
+        await _mockApiClient.Received(1).UpdateIssueAsync(10, Arg.Is<Issue>(i => i.Subject == null), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task UpdateIssueAsync_Should_SendAdditionalFieldsAndNotes()
+    {
+        // Arrange
+        ArrangeMasterData();
+        _mockApiClient.GetIssueAsync(10, Arg.Any<CancellationToken>())
+            .Returns(new Issue { Id = 10, Subject = "Subject", Project = new Project { Id = 5 } });
+
+        // Act
+        await _sut.UpdateIssueAsync(10, additionalFields: new IssueAdditionalFields(Priority: "3", Version: "V1.0", Notes: "note"));
+
+        // Assert
+        await _mockApiClient.Received(1).UpdateIssueAsync(
+            10, Arg.Is<Issue>(i => i.Priority!.Id == 3 && i.FixedVersion!.Id == 4), Arg.Any<CancellationToken>(), "note");
+    }
+
+    [Theory]
+    [InlineData("nobody", null, null, null, "User 'nobody' not found*")]
+    [InlineData(null, "x", null, null, "Tracker 'x' not found")]
+    [InlineData(null, null, "x", null, "Priority 'x' not found")]
+    [InlineData(null, null, null, "x", "Target version 'x' not found")]
+    public async Task CreateIssueAsync_Should_Fail_When_NameIsUnknown(
+        string? assignee, string? tracker, string? priority, string? version, string expectedMessage)
+    {
+        // Arrange
+        ArrangeMasterData();
+
+        // Act
+        var act = () => _sut.CreateIssueAsync("5", "Subject", assigneeIdOrUsername: assignee,
+            additionalFields: new IssueAdditionalFields(tracker, priority, version));
+
+        // Assert
+        await act.Should().ThrowAsync<ValidationException>().WithMessage(expectedMessage);
+        await _mockApiClient.DidNotReceive().CreateIssueAsync(Arg.Any<Issue>(), Arg.Any<CancellationToken>());
+    }
+
+    private void ArrangeMasterData()
+    {
+        _mockApiClient.GetUsersAsync(Arg.Any<int?>(), Arg.Any<CancellationToken>()).Returns([new User { Id = 7, Login = "jdoe" }]);
+        _mockApiClient.GetTrackersAsync(Arg.Any<CancellationToken>()).Returns([new Tracker { Id = 2, Name = "Bug" }]);
+        _mockApiClient.GetPrioritiesAsync(Arg.Any<CancellationToken>()).Returns([new Priority { Id = 3, Name = "High" }]);
+        _mockApiClient.GetVersionsAsync("5", Arg.Any<CancellationToken>()).Returns([new TargetVersion { Id = 4, Name = "v1.0" }]);
     }
 }

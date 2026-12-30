@@ -11,7 +11,7 @@ RedmineCLI/
 ├── .gitignore                        # Git除外設定
 ├── .editorconfig                     # エディタ設定
 ├── global.json                       # .NET SDKバージョン指定
-├── Directory.Build.props             # 共通ビルド設定（未作成）
+├── Directory.Build.targets           # Native AOTのコンパイラとランタイムの版の固定
 ├── CLAUDE.md                         # Claude Code向けガイドライン
 ├── RedmineCLI/                       # メインプロジェクト
 ├── RedmineCLI.Common/                # 共通ライブラリ（拡張機能用）
@@ -36,16 +36,11 @@ RedmineCLI/
 ```
 RedmineCLI.Common/                    # 共通ライブラリ（拡張機能用）
 ├── RedmineCLI.Common.csproj          # プロジェクトファイル（AOT互換）
-├── Services/                         # 共通サービス
-│   ├── ICredentialStore.cs           # 認証情報ストアインターフェース
-│   ├── CredentialStore.cs            # 認証情報ストア基底クラス
-│   ├── WindowsCredentialStore.cs     # Windows Credential Manager実装
-│   ├── MacOSCredentialStore.cs       # macOS Keychain実装
-│   └── LinuxCredentialStore.cs       # Linux libsecret実装
-├── Models/                           # 共通モデル
-│   └── StoredCredential.cs           # 保存される認証情報モデル
-└── Utils/                            # ユーティリティ
-    └── PlatformDetector.cs           # プラットフォーム判定
+├── Exceptions/                       # 共通の例外
+│   ├── RedmineApiException.cs
+│   └── ValidationException.cs
+└── Json/
+    └── DateTimeConverter.cs          # 日時変換カスタムコンバーター
 
 RedmineCLI/                           # メインプロジェクトディレクトリ
 ├── RedmineCLI.csproj                 # プロジェクトファイル
@@ -55,11 +50,23 @@ RedmineCLI/                           # メインプロジェクトディレク�
 │   ├── IssueCommand.cs               # チケットコマンド（list、view、create、edit、comment、attachment サブコマンド含む）
 │   ├── AttachmentCommand.cs          # 添付ファイルコマンド（download、view）
 │   ├── ConfigCommand.cs              # 設定コマンド
+│   ├── ConfigKey.cs                  # 設定キーの一覧（別名、読み書き、検証）
 │   ├── LlmsCommand.cs                # AIエージェント向け情報出力コマンド
 │   ├── UserCommand.cs                # ユーザーコマンド（list）
 │   ├── ProjectCommand.cs             # プロジェクトコマンド（list）
 │   └── StatusCommand.cs              # ステータスコマンド（list）
+├── Credentials/                      # APIキーの保存と取得
+│   ├── CredentialService.cs          # 取得元の優先順位（環境変数、プロファイルの保存先）
+│   ├── IApiKeyStore.cs               # 保存先のインターフェース
+│   ├── OsKeyring.cs                  # OSごとのキーリングの選択
+│   ├── WindowsKeyring.cs             # Windows 資格情報マネージャー
+│   ├── MacOsKeyring.cs               # macOS キーチェーン（security）
+│   ├── LinuxKeyring.cs               # Secret Service（secret-tool）
+│   ├── KeyringCommand.cs             # 外部コマンドの実行（秘密は標準入力で渡す）
+│   ├── CredentialsFile.cs            # 平文のcredentials.yml（--insecure-storage）
+│   └── RedmineUrl.cs                 # 接続先URLの検証と正規化
 ├── Services/                         # サービス層
+│   ├── ConfigPaths.cs                # 設定ディレクトリの決定（REDMINE_CONFIG_DIR）
 │   ├── IRedmineService.cs            # Redmineサービスインターフェース
 │   ├── RedmineService.cs             # Redmineサービス実装（今後実装）
 │   ├── IConfigService.cs             # 設定サービスインターフェース
@@ -83,6 +90,7 @@ RedmineCLI/                           # メインプロジェクトディレク�
 ├── ApiClient/                        # API通信
 │   ├── IRedmineApiClient.cs          # APIクライアントインターフェース
 │   ├── RedmineApiClient.cs           # APIクライアント実装
+│   ├── RedmineConnection.cs          # 接続先とAPIキーの組（転送とキーの送信先の制限）
 │   ├── ApiResponses.cs               # APIレスポンスラッパー
 │   ├── JsonSerializerContext.cs      # AOT対応JSONコンテキスト
 │   └── DateTimeConverter.cs          # 日時変換カスタムコンバーター
@@ -95,6 +103,9 @@ RedmineCLI/                           # メインプロジェクトディレク�
 │   ├── TableFormatter.cs             # テーブル形式出力実装
 │   └── JsonFormatter.cs              # JSON形式出力実装
 ├── Utils/                            # ユーティリティ
+│   ├── ErrorConsole.cs               # 標準エラー出力へのエラーと警告の表示
+│   ├── SecretRedactor.cs             # 出力からのAPIキーの除去
+│   ├── RedactingConsoleFormatter.cs  # APIキーを除去するログの書式
 │   ├── ITimeHelper.cs                # 時刻変換インターフェース
 │   ├── TimeHelper.cs                 # 時刻変換と相対表示実装
 │   ├── ILicenseHelper.cs             # ライセンス情報管理インターフェース
@@ -104,6 +115,7 @@ RedmineCLI/                           # メインプロジェクトディレク�
 │   └── SixelImageRenderer.cs         # Sixelプロトコル画像レンダリング
 ├── Extensions/                       # 拡張機能サポート
 │   ├── IExtensionExecutor.cs         # 拡張機能実行インターフェース
+│   ├── BatchCommandLine.cs           # .cmd / .bat へ渡す引数のエスケープ
 │   └── ExtensionExecutor.cs          # 拡張機能実行実装
 └── Resources/                        # 埋め込みリソース（未実装）
     └── THIRD-PARTY-NOTICES.txt       # ビルド時埋め込み用
@@ -115,9 +127,9 @@ RedmineCLI.Tests/                     # 単体テストプロジェクト
 │   ├── SerializationTests.cs         # JSONシリアライゼーションテスト
 │   └── ApiResponsesTests.cs          # APIレスポンスモデルのテスト
 ├── Models/
-│   ├── ConfigTests.cs                # 設定モデルのテスト
 │   ├── IssueTests.cs                 # Issueモデルのテスト
 │   └── ModelTests.cs                 # その他モデルのテスト
+├── Credentials/                      # APIキーの保存と取得のテスト
 ├── Commands/
 │   ├── AuthCommandTests.cs           # 認証コマンドのテスト
 │   ├── IssueCommandTests.cs          # チケット一覧・詳細コマンドのテスト

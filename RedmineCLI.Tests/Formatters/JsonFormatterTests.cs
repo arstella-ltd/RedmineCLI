@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 using FluentAssertions;
 
 using RedmineCLI.Formatters;
@@ -7,6 +9,7 @@ using Xunit;
 
 namespace RedmineCLI.Tests.Formatters;
 
+[Collection("AnsiConsole")]
 public class JsonFormatterTests
 {
     private readonly JsonFormatter _formatter;
@@ -437,5 +440,29 @@ public class JsonFormatterTests
         // Act & Assert - Should not throw exception
         var exception = Record.Exception(() => _formatter.FormatIssueStatuses(statuses));
         exception.Should().BeNull();
+    }
+
+    [Fact]
+    public void FormatIssues_Should_WriteUnwrappedJsonToStandardOutput()
+    {
+        // Arrange
+        var subject = "[bold] 長い件名 " + string.Join(' ', Enumerable.Repeat("word", 100));
+        var original = Console.Out;
+        using var output = new StringWriter();
+
+        // Act
+        try
+        {
+            Console.SetOut(output);
+            _formatter.FormatIssues([new Issue { Id = 1, Subject = subject }]);
+        }
+        finally
+        {
+            Console.SetOut(original);
+        }
+
+        // Assert
+        using var json = JsonDocument.Parse(output.ToString());
+        json.RootElement[0].GetProperty("subject").GetString().Should().Be(subject);
     }
 }

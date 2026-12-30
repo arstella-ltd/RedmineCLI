@@ -2,14 +2,22 @@ using VYaml.Annotations;
 
 namespace RedmineCLI.Models;
 
-[YamlObject]
-public partial class Preferences
+// 省略されたキーを既定値にするため、VYaml にはコンストラクターの既定引数を使わせる
+[YamlObject(NamingConvention.SnakeCase)]
+[method: YamlConstructor]
+public partial class Preferences(
+    string defaultFormat = "table",
+    int pageSize = 30,
+    bool useColors = true,
+    string dateFormat = "yyyy-MM-dd HH:mm:ss",
+    string timeFormat = "HH:mm:ss",
+    TimeSettings? time = null)
 {
-    public string DefaultFormat { get; set; } = "table";
-    public int PageSize { get; set; } = 20;
-    public bool UseColors { get; set; } = true;
-    public string DateFormat { get; set; } = "yyyy-MM-dd HH:mm:ss";
+    public string DefaultFormat { get; set; } = defaultFormat;
+    public int PageSize { get; set; } = pageSize;
+    public bool UseColors { get; set; } = useColors;
+    public string DateFormat { get; set; } = dateFormat;
     public string? Editor { get; set; }
-    public string TimeFormat { get; set; } = "HH:mm:ss";
-    public TimeSettings Time { get; set; } = new();
+    public string TimeFormat { get; set; } = timeFormat;
+    public TimeSettings Time { get; set; } = time ?? new();
 }

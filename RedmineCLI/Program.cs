@@ -2,14 +2,16 @@ using System.CommandLine;
 using System.Globalization;
 using System.IO.Abstractions;
 using System.Linq;
+using System.Reflection;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Logging;
-
+using Microsoft.Extensions.Logging.Console;
 
 using RedmineCLI.ApiClient;
 using RedmineCLI.Commands;
+using RedmineCLI.Credentials;
 using RedmineCLI.Extensions;
 using RedmineCLI.Formatters;
 using RedmineCLI.Services;
@@ -23,15 +25,29 @@ public class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        // DI コンテナーとコマンドを組み立てずに答える
+        if (args is ["--version"])
+        {
+            Console.WriteLine(typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion);
+            return 0;
+        }
+
+        using var consoleOutput = new Utf8ConsoleOutput();
+
         // Force English locale for System.CommandLine messages
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
 
+        // 各コマンドは Environment.ExitCode に結果を入れ、Main がそれを終了コードとして返す
+        Environment.ExitCode = 0;
+        var isVerbose = args.Contains("--verbose");
+
         // Create service collection and configure DI
         var services = new ServiceCollection();
-        ConfigureServices(services);
+        ConfigureServices(services, isVerbose);
 
-        var serviceProvider = services.BuildServiceProvider();
+        // 破棄時に、未出力のログが書き出される
+        await using var serviceProvider = services.BuildServiceProvider();
 
         // Create root command
         var rootCommand = new RootCommand("A GitHub CLI-like tool for managing Redmine tickets");
@@ -46,7 +62,7 @@ public class Program
         var jsonFormatter = serviceProvider.GetRequiredService<IJsonFormatter>();
         var licenseHelper = serviceProvider.GetRequiredService<ILicenseHelper>();
 
-        var authCommand = AuthCommand.Create(configService, redmineService, authLogger);
+        var authCommand = AuthCommand.Create(configService, redmineService, serviceProvider.GetRequiredService<ICredentialService>(), authLogger);
         var issueCommand = IssueCommand.Create(redmineService, configService, tableFormatter, jsonFormatter, issueLogger);
         var configLogger = serviceProvider.GetRequiredService<ILogger<ConfigCommand>>();
         var configCommand = ConfigCommand.Create(configService, configLogger);
@@ -58,15 +74,12 @@ public class Program
         var statusLogger = serviceProvider.GetRequiredService<ILogger<StatusCommand>>();
         var priorityLogger = serviceProvider.GetRequiredService<ILogger<PriorityCommand>>();
         var versionLogger = serviceProvider.GetRequiredService<ILogger<VersionCommand>>();
-        var mcpLogger = serviceProvider.GetRequiredService<ILogger<McpCommand>>();
-        var mcpServerLogger = serviceProvider.GetRequiredService<ILogger<Services.Mcp.McpServer>>();
 
         var userCommand = UserCommand.Create(redmineService, configService, tableFormatter, jsonFormatter, userLogger);
         var projectCommand = ProjectCommand.Create(redmineService, configService, tableFormatter, jsonFormatter, projectLogger);
         var statusCommand = StatusCommand.Create(redmineService, configService, tableFormatter, jsonFormatter, statusLogger);
         var priorityCommand = PriorityCommand.Create(redmineService, configService, tableFormatter, jsonFormatter, priorityLogger);
         var versionCommand = VersionCommand.Create(redmineService, configService, tableFormatter, jsonFormatter, versionLogger);
-        var mcpCommand = McpCommand.Create(redmineService, mcpLogger, mcpServerLogger);
 
         rootCommand.Add(authCommand);
         rootCommand.Add(issueCommand);
@@ -77,7 +90,6 @@ public class Program
         rootCommand.Add(statusCommand);
         rootCommand.Add(priorityCommand);
         rootCommand.Add(versionCommand);
-        rootCommand.Add(mcpCommand);
 
         // Add llms command after all other commands are added so it can access them
         var llmsCommand = LlmsCommand.Create(llmsLogger, rootCommand);
@@ -94,6 +106,7 @@ public class Program
         // Add verbose option
         var verboseOption = new Option<bool>("--verbose");
         verboseOption.Description = "Show detailed error information including stack traces";
+        verboseOption.Recursive = true;
         rootCommand.Add(verboseOption);
 
         // Get error message service
@@ -103,7 +116,9 @@ public class Program
         var config = new CommandLineConfiguration(rootCommand)
         {
             // Disable response file processing to allow @me syntax
-            ResponseFileTokenReplacer = null
+            ResponseFileTokenReplacer = null,
+            // 例外は下の catch で利用者向けのメッセージに変換する
+            EnableDefaultExceptionHandler = false
         };
 
         // Add root command action to handle global options
@@ -180,58 +195,63 @@ public class Program
                     if (extensionPath != null)
                     {
                         // Found extension, execute it
+                        // コードページは子プロセスに引き継がれるため、先に元へ戻す
+                        consoleOutput.Dispose();
                         var extensionArgs = args.Skip(1).ToArray();
                         return await extensionExecutor.ExecuteAsync(args[0], extensionArgs);
                     }
                 }
             }
 
-            return await config.InvokeAsync(args);
+            var parseExitCode = await config.InvokeAsync(args);
+            return parseExitCode != 0 ? parseExitCode : Environment.ExitCode;
         }
         catch (Exception ex)
         {
-            // Check if verbose mode is requested
-            var isVerbose = args.Contains("--verbose");
             var (message, suggestion) = errorMessageService.GetUserFriendlyMessage(ex);
 
-            AnsiConsole.MarkupLine($"[red]Error: {message}[/]");
+            ErrorConsole.Error(message);
             if (!string.IsNullOrEmpty(suggestion))
             {
-                AnsiConsole.MarkupLine($"[yellow]{suggestion}[/]");
+                ErrorConsole.Hint(suggestion);
             }
 
             if (isVerbose)
             {
-                AnsiConsole.WriteLine();
-                AnsiConsole.MarkupLine("[dim]--- Debug Information ---[/]");
-                AnsiConsole.WriteLine(ex.ToString());
+                Console.Error.WriteLine(SecretRedactor.Redact(TerminalText.Sanitize(ex.ToString())));
             }
 
             return 1;
         }
     }
 
-    private static void ConfigureServices(IServiceCollection services)
+    private static void ConfigureServices(IServiceCollection services, bool isVerbose = false)
     {
         // Logging
         services.AddLogging(builder =>
         {
-            builder.AddConsole();
-            builder.SetMinimumLevel(LogLevel.Warning);
+            // 標準出力はコマンドの結果だけにするため、ログはすべて標準エラー出力へ書く
+            builder.AddConsole(options =>
+            {
+                options.LogToStandardErrorThreshold = LogLevel.Trace;
+                options.FormatterName = RedactingConsoleFormatter.FormatterName;
+            });
+            builder.Services.AddSingleton<ConsoleFormatter, RedactingConsoleFormatter>();
 
-            // Suppress HttpClient logs
+            // 利用者向けのエラーは ErrorConsole が表示するため、ログは --verbose の場合だけ出す
+            builder.SetMinimumLevel(isVerbose ? LogLevel.Debug : LogLevel.None);
+
+            // リクエストヘッダーを含みうるログは --verbose でも出さない
             builder.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
         });
 
         // Configuration services
         services.AddSingleton<IConfigService, ConfigService>();
-
-        // HTTP Client (Polly retry policy to be added later)
-        services.AddHttpClient<IRedmineApiClient, RedmineApiClient>();
-        // TODO: Add Polly retry policy after resolving dependencies
+        services.AddSingleton<ICredentialService>(_ => new CredentialService());
 
         // Redmine API Client
-        services.AddScoped<IRedmineApiClient, RedmineApiClient>();
+        services.AddHttpClient<IRedmineApiClient, RedmineApiClient>()
+            .ConfigurePrimaryHttpMessageHandler(RedmineConnection.CreateHandler);
 
         // Redmine Service
         services.AddScoped<IRedmineService, RedmineService>();

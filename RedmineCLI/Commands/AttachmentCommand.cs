@@ -4,6 +4,7 @@ using System.IO.Abstractions;
 using RedmineCLI.Exceptions;
 using RedmineCLI.Formatters;
 using RedmineCLI.Services;
+using RedmineCLI.Utils;
 
 using Spectre.Console;
 
@@ -63,7 +64,7 @@ public class AttachmentCommand
                 var profile = await configService.GetActiveProfileAsync();
                 if (profile == null)
                 {
-                    console.MarkupLine("[red]Error: No active profile. Run 'redmine auth login' first.[/]");
+                    ErrorConsole.Error("No active profile. Run 'redmine auth login' first.");
                     Environment.ExitCode = 1;
                     return;
                 }
@@ -72,7 +73,7 @@ public class AttachmentCommand
                 var attachment = await redmineService.GetAttachmentAsync(attachmentId);
 
                 // Sanitize filename
-                var sanitizedFilename = SanitizeFilename(attachment.Filename);
+                var sanitizedFilename = SafeFilename.From(attachment.Filename);
 
                 // Determine output path
                 string fullPath;
@@ -81,7 +82,7 @@ public class AttachmentCommand
                     var directory = fileSystem.Path.GetFullPath(outputPath);
                     if (!fileSystem.Directory.Exists(directory))
                     {
-                        console.MarkupLine($"[red]Error: Directory '{directory}' does not exist.[/]");
+                        ErrorConsole.Error($"Directory '{directory}' does not exist.");
                         Environment.ExitCode = 1;
                         return;
                     }
@@ -95,7 +96,7 @@ public class AttachmentCommand
                 // Check if file exists
                 if (fileSystem.File.Exists(fullPath) && !force)
                 {
-                    console.MarkupLine($"[red]Error: File '{fullPath}' already exists. Use --force to overwrite.[/]");
+                    ErrorConsole.Error($"File '{fullPath}' already exists. Use --force to overwrite.");
                     Environment.ExitCode = 1;
                     return;
                 }
@@ -104,7 +105,7 @@ public class AttachmentCommand
                 await console.Progress()
                     .StartAsync(async ctx =>
                     {
-                        var task = ctx.AddTask($"Downloading {sanitizedFilename}", new ProgressTaskSettings
+                        var task = ctx.AddTask($"Downloading {Markup.Escape(sanitizedFilename)}", new ProgressTaskSettings
                         {
                             AutoStart = true
                         });
@@ -146,16 +147,16 @@ public class AttachmentCommand
                         }
                     });
 
-                console.MarkupLine($"[green]✓[/] Downloaded to: {fullPath}");
+                console.MarkupLine($"[green]✓[/] Downloaded to: {Markup.Escape(fullPath)}");
             }
             catch (HttpRequestException ex)
             {
-                console.MarkupLine($"[red]Error: {ex.Message}[/]");
+                ErrorConsole.Error(ex.Message);
                 Environment.ExitCode = 1;
             }
             catch (Exception ex)
             {
-                console.MarkupLine($"[red]Error: {ex.Message}[/]");
+                ErrorConsole.Error(ex.Message);
                 Environment.ExitCode = 1;
             }
         });
@@ -192,7 +193,7 @@ public class AttachmentCommand
                 var profile = await configService.GetActiveProfileAsync();
                 if (profile == null)
                 {
-                    AnsiConsole.MarkupLine("[red]Error: No active profile. Run 'redmine auth login' first.[/]");
+                    ErrorConsole.Error("No active profile. Run 'redmine auth login' first.");
                     Environment.ExitCode = 1;
                     return;
                 }
@@ -210,43 +211,16 @@ public class AttachmentCommand
             }
             catch (RedmineApiException ex) when (ex.StatusCode == 404)
             {
-                AnsiConsole.MarkupLine($"[red]Error: Attachment #{attachmentId} not found[/]");
+                ErrorConsole.Error($"Attachment #{attachmentId} not found");
                 Environment.ExitCode = 1;
             }
             catch (Exception ex)
             {
-                AnsiConsole.MarkupLine($"[red]Error: {ex.Message}[/]");
+                ErrorConsole.Error(ex.Message);
                 Environment.ExitCode = 1;
             }
         });
 
         return command;
-    }
-
-    private static string SanitizeFilename(string filename)
-    {
-        // First, extract just the filename from any path
-        var baseName = Path.GetFileName(filename);
-
-        // If GetFileName returns empty (e.g., for paths ending with separator), use the original
-        if (string.IsNullOrEmpty(baseName))
-        {
-            baseName = filename;
-        }
-
-        // Remove invalid characters
-        var invalidChars = Path.GetInvalidFileNameChars();
-        var sanitized = string.Join("", baseName.Split(invalidChars));
-
-        // Remove any remaining path traversal attempts
-        sanitized = sanitized.Replace("..", "");
-
-        // If filename is empty after sanitization, use a default
-        if (string.IsNullOrWhiteSpace(sanitized))
-        {
-            sanitized = "attachment";
-        }
-
-        return sanitized;
     }
 }

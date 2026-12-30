@@ -3,6 +3,8 @@ using System.Text;
 
 using Microsoft.Extensions.Logging;
 
+using RedmineCLI.Utils;
+
 using Spectre.Console;
 
 namespace RedmineCLI.Commands;
@@ -55,8 +57,20 @@ public class LlmsCommand
             AnsiConsole.WriteLine("First, authenticate with your Redmine server:");
             AnsiConsole.WriteLine();
             AnsiConsole.WriteLine("```bash");
+            AnsiConsole.WriteLine("# Interactive (the API key is stored in the OS keyring)");
             AnsiConsole.WriteLine("redmine auth login");
+            AnsiConsole.WriteLine();
+            AnsiConsole.WriteLine("# Non-interactive: read the API key from stdin");
+            AnsiConsole.WriteLine("redmine auth login --url <redmine-url> --with-token < key.txt");
+            AnsiConsole.WriteLine();
+            AnsiConsole.WriteLine("# Store the API key in plain text (credentials.yml) when no keyring is available");
+            AnsiConsole.WriteLine("redmine auth login --url <redmine-url> --with-token --insecure-storage < key.txt");
+            AnsiConsole.WriteLine();
+            AnsiConsole.WriteLine("# Show the profile, URL, API key source (env, keyring or file) and connection check");
+            AnsiConsole.WriteLine("redmine auth status");
             AnsiConsole.WriteLine("```");
+            AnsiConsole.WriteLine();
+            AnsiConsole.WriteLine("The REDMINE_API_KEY environment variable takes precedence over the stored API key. Set REDMINE_URL with it to use a server without a saved profile.");
             AnsiConsole.WriteLine();
             AnsiConsole.WriteLine("## Core Commands");
             AnsiConsole.WriteLine();
@@ -88,7 +102,7 @@ public class LlmsCommand
             AnsiConsole.WriteLine();
             AnsiConsole.WriteLine("# Edit issue");
             AnsiConsole.WriteLine("redmine issue edit <issue-id> --status=closed");
-            AnsiConsole.WriteLine("redmine issue edit <issue-id> --assigned-to=@me");
+            AnsiConsole.WriteLine("redmine issue edit <issue-id> --assignee=@me");
             AnsiConsole.WriteLine();
             AnsiConsole.WriteLine("# Add comment to issue");
             AnsiConsole.WriteLine("redmine issue comment <issue-id> -m \"Comment text\"");
@@ -111,11 +125,11 @@ public class LlmsCommand
             AnsiConsole.WriteLine();
             AnsiConsole.WriteLine("```bash");
             AnsiConsole.WriteLine("# Set configuration values");
-            AnsiConsole.WriteLine("redmine config set time.format relative");
-            AnsiConsole.WriteLine("redmine config set defaultformat json");
+            AnsiConsole.WriteLine("redmine config set time_format relative");
+            AnsiConsole.WriteLine("redmine config set output_format json");
             AnsiConsole.WriteLine();
             AnsiConsole.WriteLine("# Get configuration value");
-            AnsiConsole.WriteLine("redmine config get time.format");
+            AnsiConsole.WriteLine("redmine config get time_format");
             AnsiConsole.WriteLine();
             AnsiConsole.WriteLine("# List all configuration");
             AnsiConsole.WriteLine("redmine config list");
@@ -155,6 +169,7 @@ public class LlmsCommand
             AnsiConsole.WriteLine();
             AnsiConsole.WriteLine("- Windows: `%APPDATA%\\redmine\\config.yml`");
             AnsiConsole.WriteLine("- macOS/Linux: `~/.config/redmine/config.yml`");
+            AnsiConsole.WriteLine("- Set REDMINE_CONFIG_DIR to use another directory");
             AnsiConsole.WriteLine();
             AnsiConsole.WriteLine("## API Requirements");
             AnsiConsole.WriteLine();
@@ -176,7 +191,7 @@ public class LlmsCommand
             AnsiConsole.WriteLine();
             AnsiConsole.WriteLine("### Create and assign issue");
             AnsiConsole.WriteLine("```bash");
-            AnsiConsole.WriteLine("redmine issue create --title=\"Bug fix\" --assigned-to=@me");
+            AnsiConsole.WriteLine("redmine issue create --project=<project> --subject=\"Bug fix\" --assignee=@me");
             AnsiConsole.WriteLine("```");
 
             await Task.CompletedTask;
@@ -185,7 +200,7 @@ public class LlmsCommand
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to show LLMs information");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
     }
@@ -306,7 +321,7 @@ public class LlmsCommand
         AnsiConsole.WriteLine("- `-p, --project` : Filter by project (identifier or ID)");
         AnsiConsole.WriteLine("- `--search` : Search issues by title or description");
         AnsiConsole.WriteLine("- `--sort` : Sort results by field[:direction] (e.g., priority:desc, updated_on:desc,id)");
-        AnsiConsole.WriteLine("- `-L, --limit` : Limit number of results (default: 30)");
+        AnsiConsole.WriteLine("- `-L, --limit` : Limit number of results (default: page_size setting, 30)");
         AnsiConsole.WriteLine("- `--offset` : Offset for pagination");
         AnsiConsole.WriteLine("- `--json` : Output in JSON format");
         AnsiConsole.WriteLine("- `--web, -w` : Open in web browser");

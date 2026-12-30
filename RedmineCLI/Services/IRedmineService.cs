@@ -38,7 +38,8 @@ public interface IRedmineService
         string subject,
         string? description = null,
         string? assigneeIdOrUsername = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        IssueAdditionalFields? additionalFields = null);
 
     /// <summary>
     /// チケットを更新する
@@ -50,7 +51,8 @@ public interface IRedmineService
         string? assigneeIdOrUsername = null,
         string? description = null,
         int? doneRatio = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        IssueAdditionalFields? additionalFields = null);
 
     /// <summary>
     /// チケットにコメントを追加する
@@ -58,7 +60,7 @@ public interface IRedmineService
     Task AddCommentAsync(int issueId, string comment, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// @meを現在のユーザーIDに解決する
+    /// @me、ログイン名、氏名をユーザーIDに解決する
     /// </summary>
     Task<string> ResolveAssigneeAsync(string? assigneeIdOrUsername, CancellationToken cancellationToken = default);
 
@@ -123,12 +125,7 @@ public interface IRedmineService
     Task<Stream> DownloadAttachmentAsync(string contentUrl, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// 接続テストを行う
+    /// 指定されたURLとAPIキーで現在のユーザーを取得する
     /// </summary>
-    Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// 指定されたURLとAPIキーで接続テストを行う
-    /// </summary>
-    Task<bool> TestConnectionAsync(string url, string apiKey, CancellationToken cancellationToken = default);
+    Task<User> GetCurrentUserAsync(string url, string apiKey, CancellationToken cancellationToken = default);
 }

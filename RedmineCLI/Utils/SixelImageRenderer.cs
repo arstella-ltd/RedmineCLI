@@ -1,7 +1,8 @@
 using System;
 using System.Diagnostics;
-using System.Net.Http;
 using System.Text;
+
+using RedmineCLI.ApiClient;
 
 namespace RedmineCLI.Utils
 {
@@ -14,30 +15,21 @@ namespace RedmineCLI.Utils
         /// <summary>
         /// 実際の画像をSixel形式で出力します（内蔵エンコーダーを使用）
         /// </summary>
-        public static bool RenderActualImage(string contentUrl, HttpClient httpClient, string? apiKey, string filename, int maxWidth = 400)
+        public static bool RenderActualImage(IRedmineApiClient apiClient, string contentUrl, string filename, int maxWidth = 400)
         {
             // Sixel support check is removed - --image option controls display
 
             try
             {
                 // 画像をダウンロード
-                using var request = new HttpRequestMessage(HttpMethod.Get, contentUrl);
-                if (!string.IsNullOrEmpty(apiKey))
+                using var imageData = new MemoryStream();
+                using (var download = apiClient.DownloadAttachmentAsync(contentUrl).GetAwaiter().GetResult())
                 {
-                    request.Headers.Add("X-Redmine-API-Key", apiKey);
+                    download.CopyTo(imageData);
                 }
-
-                var response = httpClient.Send(request);
-                if (!response.IsSuccessStatusCode)
-                {
-                    return false;
-                }
-
-                // 画像データを取得
-                var imageData = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
 
                 // StbImageSharpで画像をデコード
-                var decoded = StbImageSharpImageDecoder.DecodeImage(imageData);
+                var decoded = StbImageSharpImageDecoder.DecodeImage(imageData.ToArray());
 
                 if (decoded.HasValue)
                 {
@@ -56,7 +48,7 @@ namespace RedmineCLI.Utils
                     {
                         RenderSixelImage(pixelData, width, height);
                     }
-                    Console.WriteLine($"[Image: {filename}]");
+                    Console.WriteLine($"[Image: {TerminalText.Sanitize(filename)}]");
                     return true;
                 }
 

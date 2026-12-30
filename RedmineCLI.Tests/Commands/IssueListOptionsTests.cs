@@ -20,7 +20,7 @@ public class IssueListOptionsTests
         options.Project.Should().BeNull();
         options.Limit.Should().BeNull();
         options.Offset.Should().BeNull();
-        options.Json.Should().BeFalse();
+        options.Json.Should().BeNull();
         options.Web.Should().BeFalse();
         options.AbsoluteTime.Should().BeFalse();
         options.Search.Should().BeNull();

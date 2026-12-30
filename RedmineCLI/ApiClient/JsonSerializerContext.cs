@@ -52,6 +52,8 @@ namespace RedmineCLI.ApiClient;
 [JsonSerializable(typeof(TargetVersion[]))]
 [JsonSerializable(typeof(List<TargetVersion>))]
 [JsonSerializable(typeof(VersionsResponse))]
+[JsonSerializable(typeof(TrackersResponse))]
+[JsonSerializable(typeof(IssueCloseResult))]
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower,
     WriteIndented = true,

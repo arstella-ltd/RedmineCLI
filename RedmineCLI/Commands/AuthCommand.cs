@@ -1,11 +1,11 @@
 using System.CommandLine;
-using System.Text.Json;
 
 using Microsoft.Extensions.Logging;
 
-using RedmineCLI.Common.Models;
-using RedmineCLI.Common.Services;
+using RedmineCLI.Credentials;
+using RedmineCLI.Models;
 using RedmineCLI.Services;
+using RedmineCLI.Utils;
 
 using Spectre.Console;
 
@@ -15,70 +15,83 @@ namespace RedmineCLI.Commands;
 
 public class AuthCommand
 {
+    private const string DefaultProfileName = "default";
+
     private readonly IConfigService _configService;
     private readonly IRedmineService _redmineService;
+    private readonly ICredentialService _credentialService;
     private readonly ILogger<AuthCommand> _logger;
 
-    public AuthCommand(IConfigService configService, IRedmineService redmineService, ILogger<AuthCommand> logger)
+    public AuthCommand(
+        IConfigService configService,
+        IRedmineService redmineService,
+        ICredentialService credentialService,
+        ILogger<AuthCommand> logger)
     {
         _configService = configService;
         _redmineService = redmineService;
+        _credentialService = credentialService;
         _logger = logger;
     }
 
-    public static Command Create(IConfigService configService, IRedmineService redmineService, ILogger<AuthCommand> logger)
+    public static Command Create(
+        IConfigService configService,
+        IRedmineService redmineService,
+        ICredentialService credentialService,
+        ILogger<AuthCommand> logger)
     {
-        var authCommand = new AuthCommand(configService, redmineService, logger);
+        var authCommand = new AuthCommand(configService, redmineService, credentialService, logger);
 
         var command = new Command("auth", "Authenticate with Redmine server");
 
         // Login subcommand
         var loginCommand = new Command("login", "Login to Redmine server");
-        var urlOption = new Option<string>("--url") { Description = "Redmine server URL" };
-        var apiKeyOption = new Option<string>("--api-key") { Description = "Redmine API key" };
-        var profileOption = new Option<string>("--profile") { Description = "Profile name", DefaultValueFactory = _ => "default" };
-        var savePasswordOption = new Option<bool>("--save-password") { Description = "Save password to OS keychain for username/password authentication" };
-        var usernameOption = new Option<string>("--username") { Description = "Username for password authentication" };
-        var passwordOption = new Option<string>("--password") { Description = "Password for authentication (use with --save-password)" };
+        var urlOption = new Option<string?>("--url") { Description = "Redmine server URL" };
+        var loginProfileOption = new Option<string?>("--profile") { Description = "Profile name (default: \"default\")" };
+        var withTokenOption = new Option<bool>("--with-token") { Description = "Read the API key from standard input" };
+        var insecureStorageOption = new Option<bool>("--insecure-storage")
+        {
+            Description = "Save the API key in plain text to credentials.yml instead of the OS keyring"
+        };
+        // 引数はプロセス一覧やシェル履歴に残るため、ヘルプには出さず既存の利用者のためだけに残す
+        var apiKeyOption = new Option<string?>("--api-key")
+        {
+            Description = "Redmine API key (visible to other processes; prefer --with-token)",
+            Hidden = true
+        };
 
         loginCommand.Add(urlOption);
+        loginCommand.Add(loginProfileOption);
+        loginCommand.Add(withTokenOption);
+        loginCommand.Add(insecureStorageOption);
         loginCommand.Add(apiKeyOption);
-        loginCommand.Add(profileOption);
-        loginCommand.Add(savePasswordOption);
-        loginCommand.Add(usernameOption);
-        loginCommand.Add(passwordOption);
 
         loginCommand.SetAction(async (parseResult) =>
         {
-            var url = parseResult.GetValue(urlOption);
-            var apiKey = parseResult.GetValue(apiKeyOption);
-            var profile = parseResult.GetValue(profileOption) ?? "default";
-            var savePassword = parseResult.GetValue(savePasswordOption);
-            var username = parseResult.GetValue(usernameOption);
-            var password = parseResult.GetValue(passwordOption);
-
-            if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(apiKey))
+            Environment.ExitCode = await authCommand.LoginAsync(new AuthLoginOptions
             {
-                Environment.ExitCode = await authCommand.LoginInteractiveAsync(savePassword);
-            }
-            else
-            {
-                Environment.ExitCode = await authCommand.LoginAsync(url, apiKey, profile, savePassword, username, password);
-            }
+                Url = parseResult.GetValue(urlOption),
+                ProfileName = parseResult.GetValue(loginProfileOption),
+                WithToken = parseResult.GetValue(withTokenOption),
+                InsecureStorage = parseResult.GetValue(insecureStorageOption),
+                ApiKey = parseResult.GetValue(apiKeyOption)
+            });
         });
 
         // Status subcommand
         var statusCommand = new Command("status", "Show authentication status");
-        statusCommand.SetAction(async (parseResult) =>
+        statusCommand.SetAction(async (_) =>
         {
             Environment.ExitCode = await authCommand.StatusAsync();
         });
 
         // Logout subcommand
-        var logoutCommand = new Command("logout", "Logout from Redmine server");
+        var logoutCommand = new Command("logout", "Remove the stored API key");
+        var logoutProfileOption = new Option<string?>("--profile") { Description = "Profile name (default: the active profile)" };
+        logoutCommand.Add(logoutProfileOption);
         logoutCommand.SetAction(async (parseResult) =>
         {
-            Environment.ExitCode = await authCommand.LogoutAsync();
+            Environment.ExitCode = await authCommand.LogoutAsync(parseResult.GetValue(logoutProfileOption));
         });
 
         command.Add(loginCommand);
@@ -88,204 +101,141 @@ public class AuthCommand
         return command;
     }
 
-    public async Task<int> LoginAsync(string url, string apiKey, string profileName,
-        bool savePassword = false, string? username = null, string? password = null)
+    public async Task<int> LoginAsync(AuthLoginOptions options)
     {
         try
         {
-            // URL validation
-            if (!IsValidUrl(url, out var validationError))
+            if (options.WithToken && options.ApiKey != null)
             {
-                DisplayError(validationError);
+                ErrorConsole.Error("Cannot use both --with-token and --api-key.");
                 return 1;
             }
 
-            _logger.LogDebug("Testing connection to {Url}", url);
-
-            // Test connection with provided credentials
-            var connectionTest = await _redmineService.TestConnectionAsync(url, apiKey);
-            if (!connectionTest)
-            {
-                DisplayError("Failed to connect to Redmine server. Please check your URL and API key.");
-                return 1;
-            }
-
-            // Only save config after successful connection
             var config = await _configService.LoadConfigAsync();
+            var interactive = !options.WithToken && !Console.IsInputRedirected;
+            var promptForSetup = interactive && string.IsNullOrEmpty(options.Url);
 
-            var profile = new Profile
+            if (promptForSetup)
             {
-                Name = profileName,
-                Url = url,
-                ApiKey = apiKey
-            };
-
-            config.Profiles[profileName] = profile;
-            config.CurrentProfile = profileName;
-            await _configService.SaveConfigAsync(config);
-
-            // Save password to keychain if requested
-            if (savePassword && !string.IsNullOrEmpty(username) && !string.IsNullOrEmpty(password))
-            {
-                _logger.LogDebug("Saving password to keychain for {Url}", url);
-
-                var credentialStore = CredentialStore.Create();
-                var credential = new StoredCredential
-                {
-                    Username = username,
-                    Password = password,
-                    ApiKey = apiKey,
-                    SessionCookie = null,
-                    SessionExpiry = null
-                };
-
-                await credentialStore.SaveCredentialAsync(url, credential);
-                _logger.LogInformation("Saved credentials to OS keychain");
+                AnsiConsole.MarkupLine("[bold cyan]Redmine CLI Authentication Setup[/]");
+                AnsiConsole.WriteLine();
             }
 
-            DisplaySuccess($"Successfully authenticated with Redmine server");
-            AnsiConsole.MarkupLine($"Profile '[cyan]{profileName}[/]' has been configured");
-            AnsiConsole.MarkupLine($"Server URL: [yellow]{url}[/]");
-
-            if (savePassword)
+            var urlInput = promptForSetup ? PromptForUrl() : options.Url;
+            if (string.IsNullOrEmpty(urlInput))
             {
-                AnsiConsole.MarkupLine($"Credentials saved to OS keychain for user: [cyan]{username}[/]");
+                ErrorConsole.Error("--url is required when the input is not interactive.");
+                return 1;
             }
 
+            if (!RedmineUrl.TryNormalize(urlInput, out var url, out var urlError))
+            {
+                ErrorConsole.Error(urlError);
+                return 1;
+            }
+
+            var apiKey = await ReadApiKeyAsync(options, interactive);
+            if (string.IsNullOrEmpty(apiKey))
+            {
+                ErrorConsole.Error("API key cannot be empty. Pipe it to 'redmine auth login --with-token', or run the command in a terminal.");
+                return 1;
+            }
+
+            CredentialService.EnsureValid(apiKey);
+
+            var profileName = !string.IsNullOrWhiteSpace(options.ProfileName) ? options.ProfileName
+                : promptForSetup ? AnsiConsole.Prompt(new TextPrompt<string>("Enter profile name:").DefaultValue(DefaultProfileName))
+                : DefaultProfileName;
+
+            User user;
+            try
+            {
+                user = await _redmineService.GetCurrentUserAsync(url, apiKey);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Connection check failed for {Url}", url);
+                ErrorConsole.Error($"Failed to connect to Redmine server. Please check your URL and API key. ({ex.Message})");
+                return 1;
+            }
+
+            await SaveLoginAsync(config, profileName, url, apiKey, user, options.InsecureStorage ? AuthStorage.File : AuthStorage.Keyring);
+
+            DisplaySuccess("Successfully authenticated with Redmine server");
+            AnsiConsole.MarkupLine($"Profile '[cyan]{TerminalText.Escape(profileName)}[/]' has been configured");
+            AnsiConsole.MarkupLine($"Server URL: [yellow]{TerminalText.Escape(url)}[/]");
+            AnsiConsole.MarkupLine(options.InsecureStorage
+                ? "API key saved in plain text to credentials.yml"
+                : "API key saved to the OS keyring");
+
+            WarnIfEnvironmentOverrides();
             return 0;
+        }
+        catch (ApiKeyStoreException ex)
+        {
+            DisplayStoreError(ex);
+            return 1;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error during login process");
-            DisplayError("An unexpected error occurred during login");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
     }
 
-    public async Task<int> LoginInteractiveAsync(bool savePassword = false)
+    /// <summary>
+    /// API キー、プロファイルの順に保存し、両方に成功してから以前のキーを消す。
+    /// 途中で失敗しても、以前のプロファイルは以前のキーのまま使える。既存プロファイルの他の設定は残す。
+    /// </summary>
+    private async Task SaveLoginAsync(Config config, string profileName, string url, string apiKey, User user, AuthStorage storage)
+    {
+        var previous = config.Profiles.GetValueOrDefault(profileName);
+        var profile = new Profile
+        {
+            Name = profileName,
+            Url = url,
+            AuthStorage = storage,
+            UserName = string.IsNullOrEmpty(user.Login) ? user.DisplayName : user.Login,
+            DefaultProject = previous?.DefaultProject,
+            TimeFormat = previous?.TimeFormat ?? TimeFormat.Relative,
+            OutputFormat = previous?.OutputFormat ?? "table",
+            Preferences = previous?.Preferences
+        };
+
+        var hasPreviousKey = RedmineUrl.TryNormalize(previous?.Url, out var previousUrl, out _);
+        var overwritesPreviousKey = hasPreviousKey && previousUrl == url && previous!.AuthStorage == storage;
+
+        _credentialService.Store(profile, apiKey);
+
+        config.Profiles[profileName] = profile;
+        config.CurrentProfile = profileName;
+        try
+        {
+            await _configService.SaveConfigAsync(config);
+        }
+        catch when (!overwritesPreviousKey)
+        {
+            DeleteUnusedKey(profile);
+            throw;
+        }
+
+        // 接続先か保存先が変わると、以前のキーは参照されないまま残る
+        if (hasPreviousKey && !overwritesPreviousKey)
+        {
+            DeleteUnusedKey(previous!);
+        }
+    }
+
+    private void DeleteUnusedKey(Profile profile)
     {
         try
         {
-            AnsiConsole.MarkupLine("[bold cyan]Redmine CLI Authentication Setup[/]");
-            AnsiConsole.WriteLine();
-
-            // Prompt for URL
-            var url = AnsiConsole.Prompt(
-                new TextPrompt<string>("Enter your Redmine server URL:")
-                    .ValidationErrorMessage("[red]Please enter a valid URL[/]")
-                    .Validate(input =>
-                    {
-                        if (!IsValidUrl(input, out var error))
-                            return ValidationResult.Error(error);
-
-                        return ValidationResult.Success();
-                    }));
-
-            string apiKey = string.Empty;
-            string? username = null;
-            string? password = null;
-
-            // If save-password is specified, ask for username and password
-            if (savePassword)
-            {
-                AnsiConsole.MarkupLine("[yellow]Password authentication mode[/]");
-                AnsiConsole.WriteLine();
-
-                // Prompt for username
-                username = AnsiConsole.Prompt(
-                    new TextPrompt<string>("Enter your Redmine username:")
-                        .ValidationErrorMessage("[red]Username cannot be empty[/]")
-                        .Validate(input =>
-                        {
-                            if (string.IsNullOrWhiteSpace(input))
-                                return ValidationResult.Error("Username cannot be empty");
-                            return ValidationResult.Success();
-                        }));
-
-                // Prompt for password
-                password = AnsiConsole.Prompt(
-                    new TextPrompt<string>("Enter your Redmine password:")
-                        .Secret()
-                        .ValidationErrorMessage("[red]Password cannot be empty[/]")
-                        .Validate(input =>
-                        {
-                            if (string.IsNullOrWhiteSpace(input))
-                                return ValidationResult.Error("Password cannot be empty");
-                            return ValidationResult.Success();
-                        }));
-
-                // Verify credentials
-                AnsiConsole.MarkupLine("[yellow]Verifying credentials...[/]");
-
-                // Try to verify credentials and get API key if available
-                var retrievedApiKey = await GetApiKeyFromCredentialsAsync(url, username, password);
-
-                if (retrievedApiKey == null)
-                {
-                    // Credentials are invalid
-                    DisplayError("Invalid username or password. Please try again.");
-                    return 1;
-                }
-                else if (string.IsNullOrEmpty(retrievedApiKey))
-                {
-                    // Credentials are valid but API key not available via API
-                    AnsiConsole.MarkupLine("[green]✓ Credentials verified successfully[/]");
-                    AnsiConsole.MarkupLine("[yellow]API key cannot be retrieved automatically from this Redmine server.[/]");
-                    AnsiConsole.MarkupLine("[yellow]Please obtain your API key from: {0}/my/account[/]", url);
-                    AnsiConsole.WriteLine();
-
-                    apiKey = AnsiConsole.Prompt(
-                        new TextPrompt<string>("Enter your Redmine API key:")
-                            .Secret()
-                            .ValidationErrorMessage("[red]API key cannot be empty[/]")
-                            .Validate(input =>
-                            {
-                                if (string.IsNullOrWhiteSpace(input))
-                                    return ValidationResult.Error("API key cannot be empty");
-                                return ValidationResult.Success();
-                            }));
-                }
-                else
-                {
-                    // API key was retrieved successfully (rare case)
-                    apiKey = retrievedApiKey;
-                    AnsiConsole.MarkupLine("[green]✓ API key obtained successfully[/]");
-                }
-            }
-            else
-            {
-                // Prompt for API key
-                apiKey = AnsiConsole.Prompt(
-                    new TextPrompt<string>("Enter your Redmine API key:")
-                        .Secret()
-                        .ValidationErrorMessage("[red]API key cannot be empty[/]")
-                        .Validate(input =>
-                        {
-                            if (string.IsNullOrWhiteSpace(input))
-                                return ValidationResult.Error("API key cannot be empty");
-                            return ValidationResult.Success();
-                        }));
-            }
-
-            // Prompt for profile name
-            var profileName = AnsiConsole.Prompt(
-                new TextPrompt<string>("Enter profile name:")
-                    .DefaultValue("default")
-                    .ValidationErrorMessage("[red]Profile name cannot be empty[/]")
-                    .Validate(input =>
-                    {
-                        if (string.IsNullOrWhiteSpace(input))
-                            return ValidationResult.Error("Profile name cannot be empty");
-                        return ValidationResult.Success();
-                    }));
-
-            return await LoginAsync(url, apiKey, profileName, savePassword, username, password);
+            _credentialService.Delete(profile);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error during interactive login");
-            DisplayError("An unexpected error occurred during login setup");
-            return 1;
+            ErrorConsole.Warning($"Could not remove the unused API key for {profile.Url}. {ex.Message}");
         }
     }
 
@@ -293,224 +243,140 @@ public class AuthCommand
     {
         try
         {
-            var activeProfile = await _configService.GetActiveProfileAsync();
+            var profile = await _configService.GetActiveProfileAsync();
 
-            if (activeProfile == null)
+            if (profile == null || string.IsNullOrEmpty(profile.Url))
             {
-                DisplayWarning("Not authenticated");
-                AnsiConsole.MarkupLine("Run [cyan]redmine auth login[/] to authenticate");
+                ErrorConsole.Error("Not authenticated. Run 'redmine auth login' to authenticate.");
                 return 1;
             }
+
+            var apiKey = _credentialService.Resolve(profile);
 
             AnsiConsole.MarkupLine("[bold]Authentication Status[/]");
             AnsiConsole.WriteLine();
 
-            var table = new Table();
-            table.AddColumn("Property");
-            table.AddColumn("Value");
+            var grid = new Grid().AddColumn(new GridColumn().NoWrap()).AddColumn();
+            grid.AddRow("Profile:", $"[cyan]{TerminalText.Escape(profile.Name)}[/]");
+            grid.AddRow("Server URL:", $"[yellow]{TerminalText.Escape(profile.Url)}[/]");
+            grid.AddRow("Auth source:", apiKey?.Source.ToString().ToLowerInvariant() ?? "none");
 
-            table.AddRow("Profile", $"[cyan]{activeProfile.Name}[/]");
-            table.AddRow("Server URL", $"[yellow]{activeProfile.Url}[/]");
-            table.AddRow("API Key", $"[dim]{MaskApiKey(activeProfile.ApiKey)}[/]");
-
-            if (!string.IsNullOrEmpty(activeProfile.DefaultProject))
+            if (!string.IsNullOrEmpty(profile.DefaultProject))
             {
-                table.AddRow("Default Project", $"[green]{activeProfile.DefaultProject}[/]");
+                grid.AddRow("Default project:", $"[green]{TerminalText.Escape(profile.DefaultProject)}[/]");
             }
 
-            AnsiConsole.Write(table);
+            AnsiConsole.Write(grid);
+            AnsiConsole.WriteLine();
 
-            // Only test connection if API key is set
-            if (!string.IsNullOrEmpty(activeProfile.ApiKey))
+            if (apiKey == null)
             {
-                AnsiConsole.WriteLine();
-
-                // Test connection
-                var connectionSuccess = await AnsiConsole.Status()
-                    .StartAsync<bool>("Testing connection...", async ctx =>
-                    {
-                        ctx.Spinner(Spinner.Known.Dots);
-                        var connectionTest = await _redmineService.TestConnectionAsync();
-
-                        if (connectionTest)
-                        {
-                            AnsiConsole.MarkupLine("[green]✓ Connection successful[/]");
-                            return true;
-                        }
-                        else
-                        {
-                            AnsiConsole.MarkupLine("[red]✗ Connection failed[/]");
-                            AnsiConsole.MarkupLine("Please check your credentials or run [cyan]redmine auth login[/] again");
-                            return false;
-                        }
-                    });
-
-                return connectionSuccess ? 0 : 1;
-            }
-            else
-            {
-                AnsiConsole.WriteLine();
-                AnsiConsole.MarkupLine("[yellow]No API key configured[/]");
-                AnsiConsole.MarkupLine("Run [cyan]redmine auth login[/] to authenticate");
+                ErrorConsole.Error($"No API key found for profile '{profile.Name}'. " +
+                                   $"Run 'redmine auth login' or set {CredentialService.EnvironmentVariable}.");
                 return 1;
             }
+
+            try
+            {
+                var user = await _redmineService.GetCurrentUserAsync();
+                DisplaySuccess($"Connection successful (logged in as {TerminalText.Escape(user.DisplayName)})");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Connection check failed");
+                ErrorConsole.Error($"Connection failed. Please check your credentials or run 'redmine auth login' again. ({ex.Message})");
+                return 1;
+            }
+        }
+        catch (ApiKeyStoreException ex)
+        {
+            DisplayStoreError(ex);
+            return 1;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error checking authentication status");
-            DisplayError("Failed to check authentication status");
+            ErrorConsole.Error($"Failed to check authentication status: {ex.Message}");
             return 1;
         }
     }
 
-    public async Task<int> LogoutAsync()
+    public async Task<int> LogoutAsync(string? profileName = null)
     {
         try
         {
-            var activeProfile = await _configService.GetActiveProfileAsync();
+            var config = await _configService.LoadConfigAsync();
+            var name = string.IsNullOrEmpty(profileName) ? config.CurrentProfile : profileName;
 
-            if (activeProfile == null)
+            if (!config.Profiles.TryGetValue(name, out var profile))
             {
-                DisplayWarning("Not currently authenticated");
+                ErrorConsole.Error($"Profile '{name}' not found.");
                 return 1;
             }
 
-            var config = await _configService.LoadConfigAsync();
-
-            // Clear API key but preserve other settings
-            if (config.Profiles.ContainsKey(activeProfile.Name))
+            if (_credentialService.Delete(profile))
             {
-                config.Profiles[activeProfile.Name].ApiKey = string.Empty;
-                await _configService.SaveConfigAsync(config);
+                DisplaySuccess($"Logged out from profile '[cyan]{TerminalText.Escape(name)}[/]'");
+            }
+            else
+            {
+                AnsiConsole.MarkupLine($"No stored API key for profile '[cyan]{TerminalText.Escape(name)}[/]'");
             }
 
-            DisplaySuccess($"Logged out from profile '[cyan]{activeProfile.Name}[/]'");
-            AnsiConsole.MarkupLine("Run [cyan]redmine auth login[/] to authenticate again");
-
+            WarnIfEnvironmentOverrides();
             return 0;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error during logout");
-            DisplayError("Failed to logout");
+            ErrorConsole.Error($"Failed to logout: {ex.Message}");
             return 1;
         }
     }
 
-    private static string MaskApiKey(string apiKey)
+    private static async Task<string?> ReadApiKeyAsync(AuthLoginOptions options, bool interactive)
     {
-        if (string.IsNullOrEmpty(apiKey))
-            return "[red]Not set[/]";
+        if (options.WithToken)
+            return (await Console.In.ReadToEndAsync()).Trim();
 
-        if (apiKey.Length <= 8)
-            return new string('*', apiKey.Length);
-
-        return apiKey[..4] + new string('*', apiKey.Length - 8) + apiKey[^4..];
-    }
-
-    private static bool IsValidUrl(string url, out string errorMessage)
-    {
-        errorMessage = string.Empty;
-
-        if (string.IsNullOrWhiteSpace(url))
+        if (options.ApiKey != null)
         {
-            errorMessage = "URL cannot be empty";
-            return false;
+            ErrorConsole.Warning("--api-key exposes the key to the process list and shell history. Use --with-token instead.");
+            return options.ApiKey.Trim();
         }
 
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != "http" && uri.Scheme != "https"))
+        if (!interactive)
+            return null;
+
+        return AnsiConsole.Prompt(
+            new TextPrompt<string>("Enter your Redmine API key:")
+                .Secret()
+                .Validate(input => string.IsNullOrWhiteSpace(input)
+                    ? ValidationResult.Error("[red]API key cannot be empty[/]")
+                    : ValidationResult.Success())).Trim();
+    }
+
+    private static string PromptForUrl() =>
+        AnsiConsole.Prompt(
+            new TextPrompt<string>("Enter your Redmine server URL:")
+                .Validate(input => RedmineUrl.TryNormalize(input, out _, out var error)
+                    ? ValidationResult.Success()
+                    : ValidationResult.Error($"[red]{TerminalText.Escape(error)}[/]")));
+
+    private static void WarnIfEnvironmentOverrides()
+    {
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(CredentialService.EnvironmentVariable)))
         {
-            errorMessage = "Invalid URL format. Please provide a valid HTTP/HTTPS URL.";
-            return false;
+            ErrorConsole.Warning($"{CredentialService.EnvironmentVariable} is set and takes precedence over the stored API key.");
         }
-
-        return true;
     }
 
-    private static void DisplayError(string message)
+    private static void DisplayStoreError(ApiKeyStoreException ex)
     {
-        AnsiConsole.MarkupLine($"[red]Error: {message}[/]");
+        ErrorConsole.Error(ex.Message);
+        ErrorConsole.Hint($"Set {CredentialService.EnvironmentVariable}, or use 'redmine auth login --insecure-storage' to save the key in plain text.");
     }
 
-    private static void DisplaySuccess(string message)
-    {
-        AnsiConsole.MarkupLine($"[green]✓[/] {message}");
-    }
-
-    private async Task<string?> GetApiKeyFromCredentialsAsync(string url, string username, string password)
-    {
-        try
-        {
-            _logger.LogDebug("Attempting to verify credentials using username/password");
-
-            // Normalize URL
-            url = url.TrimEnd('/');
-
-            using var httpClient = new HttpClient();
-            httpClient.DefaultRequestHeaders.Add("User-Agent", "RedmineCLI/1.0");
-
-            // Try to authenticate using Basic Auth to verify credentials
-            var authBytes = System.Text.Encoding.UTF8.GetBytes($"{username}:{password}");
-            var authHeader = Convert.ToBase64String(authBytes);
-            httpClient.DefaultRequestHeaders.Authorization =
-                new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", authHeader);
-
-            // Try to get current user info to verify credentials
-            var response = await httpClient.GetAsync($"{url}/users/current.json");
-
-            if (response.IsSuccessStatusCode)
-            {
-                _logger.LogDebug("Credentials verified successfully");
-
-                // Note: Most Redmine installations don't expose API key via API
-                // The API key needs to be obtained from the web interface manually
-                // We just verify that the credentials are valid
-
-                var content = await response.Content.ReadAsStringAsync();
-                var jsonDoc = JsonDocument.Parse(content);
-
-                if (jsonDoc.RootElement.TryGetProperty("user", out var userElement))
-                {
-                    // Check if API key is included (rare case)
-                    if (userElement.TryGetProperty("api_key", out var apiKeyElement))
-                    {
-                        var apiKey = apiKeyElement.GetString();
-                        if (!string.IsNullOrEmpty(apiKey))
-                        {
-                            _logger.LogDebug("API key found in response (rare case)");
-                            return apiKey;
-                        }
-                    }
-
-                    // Credentials are valid but API key not available via API
-                    _logger.LogDebug("Credentials are valid but API key not available via API");
-
-                    // Return empty string to indicate credentials are valid
-                    // but API key needs to be entered manually
-                    return string.Empty;
-                }
-            }
-            else if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
-            {
-                _logger.LogWarning("Invalid credentials");
-                return null;
-            }
-            else
-            {
-                _logger.LogWarning("Failed to verify credentials: {StatusCode}", response.StatusCode);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error verifying credentials");
-        }
-
-        return null;
-    }
-
-    private static void DisplayWarning(string message)
-    {
-        AnsiConsole.MarkupLine($"[yellow]{message}[/]");
-    }
+    private static void DisplaySuccess(string markup) => AnsiConsole.MarkupLine($"[green]✓[/] {markup}");
 }

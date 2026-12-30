@@ -8,7 +8,7 @@ public interface IJsonFormatter
     void FormatIssueDetails(Issue issue, bool showImages = false);
     void FormatAttachments(List<Attachment> attachments);
     void FormatAttachmentDetails(Attachment attachment);
-    void FormatObject<T>(T obj);
+    void FormatCloseResult(IssueCloseResult result);
     void FormatUsers(List<User> users, bool showAllDetails = false);
     void FormatProjects(List<Project> projects);
     void FormatIssueStatuses(List<IssueStatus> statuses);

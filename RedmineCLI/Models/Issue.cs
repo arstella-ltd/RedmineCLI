@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 using RedmineCLI.Exceptions;
@@ -17,6 +18,9 @@ public class Issue : IEquatable<Issue>
 
     [JsonPropertyName("project")]
     public Project? Project { get; set; }
+
+    [JsonPropertyName("tracker")]
+    public Tracker? Tracker { get; set; }
 
     [JsonPropertyName("status")]
     public IssueStatus? Status { get; set; }
@@ -42,8 +46,24 @@ public class Issue : IEquatable<Issue>
     [JsonPropertyName("done_ratio")]
     public int? DoneRatio { get; set; }
 
+    [JsonPropertyName("start_date")]
+    public DateOnly? StartDate { get; set; }
+
     [JsonPropertyName("due_date")]
-    public DateTime? DueDate { get; set; }
+    public DateOnly? DueDate { get; set; }
+
+    [JsonPropertyName("closed_on")]
+    public DateTime? ClosedOn { get; set; }
+
+    [JsonPropertyName("estimated_hours")]
+    public decimal? EstimatedHours { get; set; }
+
+    [JsonPropertyName("is_private")]
+    public bool? IsPrivate { get; set; }
+
+    // 値の型が項目の種類によって異なるため、受け取った JSON のまま出力する
+    [JsonPropertyName("custom_fields")]
+    public JsonElement? CustomFields { get; set; }
 
     [JsonPropertyName("journals")]
     public List<Journal>? Journals { get; set; }

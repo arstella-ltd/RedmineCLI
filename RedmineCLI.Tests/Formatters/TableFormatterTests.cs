@@ -150,7 +150,7 @@ public class TableFormatterTests
                 AssignedTo = new User { Id = 1, Name = "User" },
                 Project = new Project { Id = 1, Name = "Test Project" },
                 UpdatedOn = new DateTime(2024, 1, 1, 10, 0, 0),
-                DueDate = new DateTime(2024, 12, 31)
+                DueDate = new DateOnly(2024, 12, 31)
             }
         };
 
@@ -197,7 +197,7 @@ public class TableFormatterTests
             Project = new Project { Id = 1, Name = "Test Project" },
             CreatedOn = new DateTime(2024, 1, 1, 10, 0, 0),
             UpdatedOn = new DateTime(2024, 1, 2, 15, 30, 0),
-            DueDate = new DateTime(2024, 12, 31),
+            DueDate = new DateOnly(2024, 12, 31),
             Journals = new List<Journal>()
         };
 
@@ -221,7 +221,7 @@ public class TableFormatterTests
                 AssignedTo = new User { Id = 1, Name = "山田太郎" },
                 Project = new Project { Id = 1, Name = "テストプロジェクト" },
                 UpdatedOn = new DateTime(2024, 1, 1, 10, 0, 0),
-                DueDate = new DateTime(2024, 12, 31)
+                DueDate = new DateOnly(2024, 12, 31)
             },
             new Issue
             {
@@ -243,7 +243,7 @@ public class TableFormatterTests
                 AssignedTo = new User { Id = 3, Name = "鈴木一郎" },
                 Project = new Project { Id = 2, Name = "別プロジェクト" },
                 UpdatedOn = new DateTime(2024, 1, 3, 09, 15, 0),
-                DueDate = new DateTime(2024, 11, 30)
+                DueDate = new DateOnly(2024, 11, 30)
             }
         };
 

@@ -1,3 +1,5 @@
+using System.Globalization;
+
 using RedmineCLI.ApiClient;
 using RedmineCLI.Models;
 using RedmineCLI.Utils;
@@ -59,13 +61,13 @@ public class TableFormatter : ITableFormatter
             {
                 table.AddRow(
                     issue.Id.ToString(),
-                    Markup.Escape(issue.SearchResultType ?? "issue"),
-                    Markup.Escape(issue.Subject ?? string.Empty),
-                    Markup.Escape(issue.Priority?.Name ?? "Normal"),
-                    Markup.Escape(issue.Status?.Name ?? "Unknown"),
-                    Markup.Escape(issue.AssignedTo?.DisplayName ?? "Unassigned"),
-                    Markup.Escape(issue.Project?.Name ?? "No Project"),
-                    issue.DueDate.HasValue ? _timeHelper.GetLocalTime(issue.DueDate.Value, "yyyy-MM-dd") : "Not set",
+                    TerminalText.Escape(issue.SearchResultType ?? "issue"),
+                    TerminalText.Escape(issue.Subject ?? string.Empty),
+                    TerminalText.Escape(issue.Priority?.Name ?? "Normal"),
+                    TerminalText.Escape(issue.Status?.Name ?? "Unknown"),
+                    TerminalText.Escape(issue.AssignedTo?.DisplayName ?? "Unassigned"),
+                    TerminalText.Escape(issue.Project?.Name ?? "No Project"),
+                    FormatDate(issue.DueDate),
                     _timeHelper.FormatTime(issue.UpdatedOn, _timeFormat)
                 );
             }
@@ -73,12 +75,12 @@ public class TableFormatter : ITableFormatter
             {
                 table.AddRow(
                     issue.Id.ToString(),
-                    Markup.Escape(issue.Subject ?? string.Empty),
-                    Markup.Escape(issue.Priority?.Name ?? "Normal"),
-                    Markup.Escape(issue.Status?.Name ?? "Unknown"),
-                    Markup.Escape(issue.AssignedTo?.DisplayName ?? "Unassigned"),
-                    Markup.Escape(issue.Project?.Name ?? "No Project"),
-                    issue.DueDate.HasValue ? _timeHelper.GetLocalTime(issue.DueDate.Value, "yyyy-MM-dd") : "Not set",
+                    TerminalText.Escape(issue.Subject ?? string.Empty),
+                    TerminalText.Escape(issue.Priority?.Name ?? "Normal"),
+                    TerminalText.Escape(issue.Status?.Name ?? "Unknown"),
+                    TerminalText.Escape(issue.AssignedTo?.DisplayName ?? "Unassigned"),
+                    TerminalText.Escape(issue.Project?.Name ?? "No Project"),
+                    FormatDate(issue.DueDate),
                     _timeHelper.FormatTime(issue.UpdatedOn, _timeFormat)
                 );
             }
@@ -100,7 +102,7 @@ public class TableFormatter : ITableFormatter
     public void FormatIssueDetails(Issue issue, bool showImages, bool showAllComments)
     {
         // Basic issue details - Display as bold title
-        AnsiConsole.MarkupLine($"[bold]#{issue.Id} {Markup.Escape(issue.Subject)}[/]");
+        AnsiConsole.MarkupLine($"[bold]#{issue.Id} {TerminalText.Escape(issue.Subject)}[/]");
         AnsiConsole.WriteLine();
 
         // Issue properties
@@ -108,13 +110,13 @@ public class TableFormatter : ITableFormatter
         grid.AddColumn();
         grid.AddColumn();
 
-        grid.AddRow("[bold]Status:[/]", Markup.Escape(issue.Status?.Name ?? "Unknown"));
-        grid.AddRow("[bold]Priority:[/]", Markup.Escape(issue.Priority?.Name ?? "Normal"));
-        grid.AddRow("[bold]Assignee:[/]", Markup.Escape(issue.AssignedTo?.DisplayName ?? "Unassigned"));
-        grid.AddRow("[bold]Project:[/]", Markup.Escape(issue.Project?.Name ?? "No Project"));
-        grid.AddRow("[bold]Version:[/]", Markup.Escape(issue.FixedVersion?.Name ?? "Not set"));
+        grid.AddRow("[bold]Status:[/]", TerminalText.Escape(issue.Status?.Name ?? "Unknown"));
+        grid.AddRow("[bold]Priority:[/]", TerminalText.Escape(issue.Priority?.Name ?? "Normal"));
+        grid.AddRow("[bold]Assignee:[/]", TerminalText.Escape(issue.AssignedTo?.DisplayName ?? "Unassigned"));
+        grid.AddRow("[bold]Project:[/]", TerminalText.Escape(issue.Project?.Name ?? "No Project"));
+        grid.AddRow("[bold]Version:[/]", TerminalText.Escape(issue.FixedVersion?.Name ?? "Not set"));
         grid.AddRow("[bold]Progress:[/]", $"{issue.DoneRatio ?? 0}%");
-        grid.AddRow("[bold]Due Date:[/]", issue.DueDate.HasValue ? _timeHelper.GetLocalTime(issue.DueDate.Value, "yyyy-MM-dd") : "Not set");
+        grid.AddRow("[bold]Due Date:[/]", FormatDate(issue.DueDate));
         grid.AddRow("[bold]Created:[/]", _timeHelper.FormatTime(issue.CreatedOn, _timeFormat));
         grid.AddRow("[bold]Updated:[/]", _timeHelper.FormatTime(issue.UpdatedOn, _timeFormat));
 
@@ -179,7 +181,7 @@ public class TableFormatter : ITableFormatter
                 foreach (var journal in statusChanges)
                 {
                     AnsiConsole.WriteLine();
-                    AnsiConsole.MarkupLine($"[grey]#{journal.Id} - {Markup.Escape(journal.User?.DisplayName ?? "Unknown")} - {_timeHelper.FormatTime(journal.CreatedOn, _timeFormat)}[/]");
+                    AnsiConsole.MarkupLine($"[grey]#{journal.Id} - {TerminalText.Escape(journal.User?.DisplayName ?? "Unknown")} - {_timeHelper.FormatTime(journal.CreatedOn, _timeFormat)}[/]");
 
                     // Show changes
                     if (journal.Details != null && journal.Details.Count > 0)
@@ -188,9 +190,9 @@ public class TableFormatter : ITableFormatter
                         {
                             if (detail.Property == "attr")
                             {
-                                var oldValue = Markup.Escape(detail.OldValue ?? "");
-                                var newValue = Markup.Escape(detail.NewValue ?? "");
-                                AnsiConsole.MarkupLine($"  [yellow]Changed {detail.Name} from '{oldValue}' to '{newValue}'[/]");
+                                var oldValue = TerminalText.Escape(detail.OldValue ?? "");
+                                var newValue = TerminalText.Escape(detail.NewValue ?? "");
+                                AnsiConsole.MarkupLine($"  [yellow]Changed {TerminalText.Escape(detail.Name)} from '{oldValue}' to '{newValue}'[/]");
                             }
                         }
                     }
@@ -214,11 +216,11 @@ public class TableFormatter : ITableFormatter
                 if (isNewestComment)
                 {
                     // Special formatting for newest comment
-                    AnsiConsole.MarkupLine($"[grey]#{journal.Id} - {Markup.Escape(journal.User?.DisplayName ?? "Unknown")} - {_timeHelper.FormatTime(journal.CreatedOn, _timeFormat)} - [/][yellow]Newest comment[/]");
+                    AnsiConsole.MarkupLine($"[grey]#{journal.Id} - {TerminalText.Escape(journal.User?.DisplayName ?? "Unknown")} - {_timeHelper.FormatTime(journal.CreatedOn, _timeFormat)} - [/][yellow]Newest comment[/]");
                 }
                 else
                 {
-                    AnsiConsole.MarkupLine($"[grey]#{journal.Id} - {Markup.Escape(journal.User?.DisplayName ?? "Unknown")} - {_timeHelper.FormatTime(journal.CreatedOn, _timeFormat)}[/]");
+                    AnsiConsole.MarkupLine($"[grey]#{journal.Id} - {TerminalText.Escape(journal.User?.DisplayName ?? "Unknown")} - {_timeHelper.FormatTime(journal.CreatedOn, _timeFormat)}[/]");
                 }
 
                 // Show changes (only when showing all comments)
@@ -228,9 +230,9 @@ public class TableFormatter : ITableFormatter
                     {
                         if (detail.Property == "attr")
                         {
-                            var oldValue = Markup.Escape(detail.OldValue ?? "");
-                            var newValue = Markup.Escape(detail.NewValue ?? "");
-                            AnsiConsole.MarkupLine($"  [yellow]Changed {detail.Name} from '{oldValue}' to '{newValue}'[/]");
+                            var oldValue = TerminalText.Escape(detail.OldValue ?? "");
+                            var newValue = TerminalText.Escape(detail.NewValue ?? "");
+                            AnsiConsole.MarkupLine($"  [yellow]Changed {TerminalText.Escape(detail.Name)} from '{oldValue}' to '{newValue}'[/]");
                         }
                     }
                 }
@@ -261,9 +263,9 @@ public class TableFormatter : ITableFormatter
             {
                 attachmentTable.AddRow(
                     $"#{attachment.Id}",
-                    Markup.Escape(attachment.Filename),
+                    TerminalText.Escape(attachment.Filename),
                     FormatFileSize(attachment.Filesize),
-                    Markup.Escape(attachment.Author?.DisplayName ?? "Unknown"),
+                    TerminalText.Escape(attachment.Author?.DisplayName ?? "Unknown"),
                     _timeHelper.FormatTime(attachment.CreatedOn, _timeFormat)
                 );
             }
@@ -311,10 +313,10 @@ public class TableFormatter : ITableFormatter
         {
             table.AddRow(
                 $"#{attachment.Id}",
-                Markup.Escape(attachment.Filename),
+                TerminalText.Escape(attachment.Filename),
                 FormatFileSize(attachment.Filesize),
-                Markup.Escape(attachment.ContentType),
-                Markup.Escape(attachment.Author?.Name ?? "Unknown"),
+                TerminalText.Escape(attachment.ContentType),
+                TerminalText.Escape(attachment.Author?.Name ?? "Unknown"),
                 _timeHelper.FormatTime(attachment.CreatedOn, _timeFormat)
             );
         }
@@ -331,28 +333,28 @@ public class TableFormatter : ITableFormatter
     {
         var panel = new Panel($"[bold]Attachment #{attachment.Id}[/]")
             .BorderColor(Color.Blue)
-            .Header($"[blue]{Markup.Escape(attachment.Filename)}[/]");
+            .Header($"[blue]{TerminalText.Escape(attachment.Filename)}[/]");
 
         var grid = new Grid()
             .AddColumn()
             .AddColumn();
 
-        grid.AddRow("[bold]Filename:[/]", Markup.Escape(attachment.Filename));
+        grid.AddRow("[bold]Filename:[/]", TerminalText.Escape(attachment.Filename));
         grid.AddRow("[bold]Size:[/]", FormatFileSize(attachment.Filesize));
-        grid.AddRow("[bold]Type:[/]", Markup.Escape(attachment.ContentType));
+        grid.AddRow("[bold]Type:[/]", TerminalText.Escape(attachment.ContentType));
 
         if (!string.IsNullOrEmpty(attachment.Description))
         {
-            grid.AddRow("[bold]Description:[/]", Markup.Escape(attachment.Description));
+            grid.AddRow("[bold]Description:[/]", TerminalText.Escape(attachment.Description));
         }
 
         if (attachment.Author != null)
         {
-            grid.AddRow("[bold]Author:[/]", Markup.Escape(attachment.Author.DisplayName));
+            grid.AddRow("[bold]Author:[/]", TerminalText.Escape(attachment.Author.DisplayName));
         }
 
         grid.AddRow("[bold]Created:[/]", _timeHelper.FormatTime(attachment.CreatedOn, _timeFormat));
-        grid.AddRow("[bold]URL:[/]", Markup.Escape(attachment.ContentUrl));
+        grid.AddRow("[bold]URL:[/]", TerminalText.Escape(attachment.ContentUrl));
 
         AnsiConsole.Write(panel);
         AnsiConsole.WriteLine();
@@ -368,19 +370,12 @@ public class TableFormatter : ITableFormatter
 
                 if (_apiClient != null)
                 {
-                    var httpClient = (_apiClient as RedmineApiClient)?.GetHttpClient();
-                    var apiKey = (_apiClient as RedmineApiClient)?.GetApiKey();
-
-                    if (httpClient != null)
-                    {
-                        SixelImageRenderer.RenderActualImage(
-                            attachment.ContentUrl,
-                            httpClient,
-                            apiKey,
-                            attachment.Filename,
-                            200 // 最大幅を200ピクセルに設定
-                        );
-                    }
+                    SixelImageRenderer.RenderActualImage(
+                        _apiClient,
+                        attachment.ContentUrl,
+                        attachment.Filename,
+                        200 // 最大幅を200ピクセルに設定
+                    );
                 }
                 AnsiConsole.WriteLine();
             }
@@ -397,6 +392,8 @@ public class TableFormatter : ITableFormatter
             AnsiConsole.MarkupLine("[dim]💡 This is an image attachment. Use --image option to display preview (requires DEC Sixel graphics compatible terminal).[/]");
         }
     }
+
+    private static string FormatDate(DateOnly? date) => date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "Not set";
 
     private static string FormatFileSize(long bytes)
     {
@@ -468,7 +465,7 @@ public class TableFormatter : ITableFormatter
             return;
         }
 
-        var lines = text.Split('\n');
+        var lines = TerminalText.Sanitize(text).Split('\n');
         foreach (var line in lines)
         {
             var trimmedLine = line.TrimStart();
@@ -477,17 +474,17 @@ public class TableFormatter : ITableFormatter
             if (trimmedLine.StartsWith("###"))
             {
                 var headerText = trimmedLine.Substring(3).Trim();
-                AnsiConsole.MarkupLine($"{indent}[green]### {Markup.Escape(headerText)}[/]");
+                AnsiConsole.MarkupLine($"{indent}[green]### {TerminalText.Escape(headerText)}[/]");
             }
             else if (trimmedLine.StartsWith("##"))
             {
                 var headerText = trimmedLine.Substring(2).Trim();
-                AnsiConsole.MarkupLine($"{indent}[green]## {Markup.Escape(headerText)}[/]");
+                AnsiConsole.MarkupLine($"{indent}[green]## {TerminalText.Escape(headerText)}[/]");
             }
             else if (trimmedLine.StartsWith("#"))
             {
                 var headerText = trimmedLine.Substring(1).Trim();
-                AnsiConsole.MarkupLine($"{indent}[green]# {Markup.Escape(headerText)}[/]");
+                AnsiConsole.MarkupLine($"{indent}[green]# {TerminalText.Escape(headerText)}[/]");
             }
             else
             {
@@ -523,19 +520,19 @@ public class TableFormatter : ITableFormatter
             {
                 table.AddRow(
                     user.Id.ToString(),
-                    Markup.Escape(user.Login ?? string.Empty),
-                    Markup.Escape(user.DisplayName),
-                    Markup.Escape(user.Email ?? string.Empty),
-                    _timeHelper.FormatTime(user.CreatedOn, _timeFormat)
+                    TerminalText.Escape(user.Login ?? string.Empty),
+                    TerminalText.Escape(user.DisplayName),
+                    TerminalText.Escape(user.Email ?? string.Empty),
+                    user.CreatedOn.HasValue ? _timeHelper.FormatTime(user.CreatedOn.Value, _timeFormat) : string.Empty
                 );
             }
             else
             {
                 table.AddRow(
                     user.Id.ToString(),
-                    Markup.Escape(user.Login ?? string.Empty),
-                    Markup.Escape(user.DisplayName),
-                    _timeHelper.FormatTime(user.CreatedOn, _timeFormat)
+                    TerminalText.Escape(user.Login ?? string.Empty),
+                    TerminalText.Escape(user.DisplayName),
+                    user.CreatedOn.HasValue ? _timeHelper.FormatTime(user.CreatedOn.Value, _timeFormat) : string.Empty
                 );
             }
         }
@@ -556,9 +553,9 @@ public class TableFormatter : ITableFormatter
         {
             table.AddRow(
                 project.Id.ToString(),
-                Markup.Escape(project.Identifier ?? string.Empty),
-                Markup.Escape(project.Name),
-                Markup.Escape(project.Description ?? string.Empty),
+                TerminalText.Escape(project.Identifier ?? string.Empty),
+                TerminalText.Escape(project.Name),
+                TerminalText.Escape(project.Description ?? string.Empty),
                 project.CreatedOn.HasValue ? _timeHelper.FormatTime(project.CreatedOn.Value, _timeFormat) : string.Empty
             );
         }
@@ -578,7 +575,7 @@ public class TableFormatter : ITableFormatter
         {
             table.AddRow(
                 status.Id.ToString(),
-                Markup.Escape(status.Name),
+                TerminalText.Escape(status.Name),
                 status.IsClosed.GetValueOrDefault() ? "Yes" : "No",
                 status.IsDefault.GetValueOrDefault() ? "Yes" : "No"
             );
@@ -597,7 +594,7 @@ public class TableFormatter : ITableFormatter
         {
             table.AddRow(
                 priority.Id.ToString(),
-                Markup.Escape(priority.Name)
+                TerminalText.Escape(priority.Name)
             );
         }
 
@@ -615,8 +612,8 @@ public class TableFormatter : ITableFormatter
         {
             table.AddRow(
                 version.Id.ToString(),
-                Markup.Escape(version.Name),
-                Markup.Escape(version.Status ?? "")
+                TerminalText.Escape(version.Name),
+                TerminalText.Escape(version.Status ?? "")
             );
         }
 

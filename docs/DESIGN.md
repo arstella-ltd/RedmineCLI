@@ -19,7 +19,7 @@ APIキーベースの認証により安全な通信を実現し、設定はYAML�
 ├─────────────────┤
 │    Services     │  ← ビジネスロジック（DI）
 ├─────────────────┤
-│   API Client    │  ← HttpClient + Polly
+│   API Client    │  ← HttpClient
 ├─────────────────┤
 │ Config Manager  │  ← VYaml (AOT対応) + System.IO.Abstractions
 └─────────────────┘
@@ -34,7 +34,7 @@ APIキーベースの認証により安全な通信を実現し、設定はYAML�
 - **依存性注入（DI）**: Microsoft.Extensions.DependencyInjectionを使用（AOT向け最適化）
 - **設定管理**: VYaml + カスタムシリアライザー（AOT対応、Source Generator使用）
 - **ログ**: Microsoft.Extensions.Loggingによる統一的なログ出力
-- **HTTPクライアント**: HttpClientFactory + Pollyによるリトライポリシー
+- **HTTPクライアント**: HttpClientFactory
 - **非同期処理**: async/awaitパターンの全面採用
 - **JSON処理**: System.Text.Json Source Generatorによるコンパイル時生成
 - **AOT制約**: リフレクションの最小化、動的コード生成の回避
@@ -61,42 +61,41 @@ APIキーベースの認証により安全な通信を実現し、設定はYAML�
 ### Authentication Command Design
 - **責任**: ユーザー認証とプロファイル管理
 - **主要コマンド**
-  - `auth login`: 認証情報の登録（APIキー/ユーザー名・パスワード）
-  - `auth login --save-password`: ユーザー名・パスワードをOSキーチェーンに保存
-  - `auth status`: 現在の認証状態確認（キーチェーン保存状態を含む）
-  - `auth logout`: 認証情報のクリア
-  - `auth logout --clear-keychain`: OSキーチェーンから認証情報を削除
+  - `auth login`: APIキーの登録（対話入力）
+  - `auth login --with-token`: APIキーを標準入力から読み込む
+  - `auth login --insecure-storage`: APIキーを平文の `credentials.yml` に保存
+  - `auth status`: プロファイル、URL、APIキーの取得元、接続状態の確認
+  - `auth logout`: 保存したAPIキーの削除
 - **認証フロー**
   ```
-  1. 認証方式の選択（APIキー / ユーザー名・パスワード）
+  1. URLの入力と検証・正規化
      ↓
-  2. URLとAPIキー/認証情報の入力（対話的/パラメータ指定）
+  2. APIキーの入力（端末では非表示、--with-token では標準入力）
      ↓
-  3. URL形式バリデーション
+  3. /users/current.json で接続確認（失敗時は何も保存しない）
      ↓
-  4. Redmine APIへの接続テスト
+  4. APIキーを保存（失敗時は config.yml を変更しない）
      ↓
-  5. 成功時：
-     - APIキー：config.ymlに保存
-     - パスワード（--save-password）：OSキーチェーンに保存
-     失敗時：エラーメッセージ表示
+  5. config.yml にプロファイルを保存（APIキーは含めない。失敗時は 4 で保存したキーを消し、以前のキーは残す）
+     ↓
+  6. 接続先か保存先が変わった場合は、以前のキーを削除
   ```
-- **OSキーチェーン統合**
-  - Windows: Credential Manager API
-  - macOS: Keychain Services
-  - Linux: libsecret (Secret Service API)
-  - 保存形式: `RedmineCLI:{serverUrl}` というキー名で保存
-- **認証優先順位**
-  1. APIキー（config.yml）
-  2. セッションクッキー（キーチェーン）
-  3. ユーザー名・パスワード（キーチェーン）
-  4. 対話的入力
+- **APIキーの優先順位**
+  1. 環境変数 `REDMINE_API_KEY`（保存しない）。`REDMINE_URL` もあれば、保存済みのプロファイルではなくその URL に接続する
+  2. プロファイルの `auth_storage` が示す保存先（`keyring` または `file`）
+- **OSのキーリング**
+  - Windows: 資格情報マネージャー（`CredWriteW` / `CredReadW` / `CredDeleteW`）
+  - macOS: キーチェーン（`/usr/bin/security`）
+  - Linux: Secret Service（`secret-tool`）
+  - サービス名は `redmine-cli`、アカウント名は `<正規化したURL>|<プロファイル名>`
 - **セキュリティ考慮事項**
-  - APIキーは暗号化して保存（Windows: DPAPI、その他: Base64）
-  - パスワードはOSキーチェーンで暗号化（環境変数経由では渡さない）
-  - 接続テスト時のみ認証情報を使用
-  - ログアウト時はAPIキーのみクリア（他の設定は保持）
-  - --clear-keychainオプションでキーチェーンからも削除可能
+  - APIキーのヘッダーは、接続先とオリジン（スキーム、ホスト、ポート）が一致するリクエストにだけ付ける（`RedmineConnection`）
+  - 自動転送は無効にする。更新と接続確認では転送を拒否し、参照は同じオリジンの転送にだけ従う。添付ファイルは別オリジンの転送にもAPIキーなしで従う
+  - エラーとログに含まれるAPIキーは `[REDACTED]` に置き換える（`SecretRedactor`）
+  - `credentials.yml` もキーリングと同じく、URLとプロファイル名の組で引く
+  - 外部コマンドへAPIキーを渡すときは標準入力を使い、引数に含めない
+  - キーリングの失敗時に平文の保存へ切り替えない
+  - APIキーをログに出力しない
 
 ### Issue Command Design
 - **責任**: チケットの一覧表示、詳細表示、作成、編集
@@ -334,7 +333,7 @@ APIキーベースの認証により安全な通信を実現し、設定はYAML�
   - 401 Unauthorized：認証エラー
   - 403 Forbidden：アクセス権限なし
   - 404 Not Found：チケットまたは添付ファイルが存在しない
-  - ネットワークエラー：Pollyによるリトライ処理
+  - ネットワークエラー：エラーメッセージを表示
   - ファイルアクセスエラー：適切なエラーメッセージと続行処理
 
 ### Llms Command Design
@@ -358,62 +357,6 @@ APIキーベースの認証により安全な通信を実現し、設定はYAML�
 - **エラーハンドリング**
   - 単純な出力処理のため、基本的なエラーハンドリングのみ
   - ログ出力によるデバッグサポート
-
-### MCP Command Design
-- **責任**: Model Context Protocol（MCP）サーバーとして動作し、AIエージェントからのRedmine操作を可能にする
-- **主要コマンド**
-  - `mcp`: MCPサーバーを起動（stdio通信）
-  - `mcp --debug`: デバッグログ付きで起動
-- **プロトコル仕様**
-  - JSON-RPC 2.0ベースの通信
-  - stdio（標準入出力）による双方向通信
-  - リクエスト/レスポンス形式のメッセージ交換
-- **提供ツール（Tools）**
-  - `get_issues`: チケット一覧取得（assignee、status、project等でフィルタリング可能）
-  - `get_issue`: チケット詳細取得（ID指定）
-  - `create_issue`: 新規チケット作成（project、subject、description等を指定）
-  - `update_issue`: チケット更新（status、assignee、done_ratio等を変更）
-  - `add_comment`: コメント追加（チケットIDとメッセージを指定）
-  - `get_projects`: プロジェクト一覧取得
-  - `get_users`: ユーザー一覧取得
-  - `get_statuses`: ステータス一覧取得
-  - `search`: 全文検索（キーワード指定）
-- **提供リソース（Resources）**
-  - `issue://{id}`: 特定チケットの詳細情報
-  - `issues://`: 自分に割り当てられたチケット一覧
-  - `project://{id}/issues`: プロジェクトのチケット一覧
-- **認証処理**
-  - 起動時に設定ファイル（config.yml）から認証情報を読み込み
-  - 既存のIRedmineApiClientを使用してAPI通信を実行
-  - 認証情報が未設定の場合はエラーを返す
-- **実装アーキテクチャ**
-  ```
-  MCPコマンド起動
-    ↓
-  設定ファイル読み込み（ConfigService）
-    ↓
-  MCPサーバー初期化（stdio通信開始）
-    ↓
-  JSON-RPCメッセージループ
-    ├─ initialize: サーバー情報返却
-    ├─ tools/list: ツール一覧返却
-    ├─ tools/call: ツール実行（RedmineApiClient呼び出し）
-    ├─ resources/list: リソース一覧返却
-    └─ resources/read: リソース取得（RedmineApiClient呼び出し）
-  ```
-- **エラーハンドリング**
-  - JSON-RPC Error形式でエラーを返却
-  - エラーコード定義（-32700: Parse error、-32600: Invalid Request等）
-  - Redmine API エラーの適切なマッピング
-  - デバッグモード時は詳細なログを標準エラー出力に出力
-- **Native AOT対応**
-  - JSON-RPC メッセージの処理にSource Generatorを使用
-  - リフレクション不使用の実装
-  - 高速起動（< 100ms）を維持
-- **Claude Code統合**
-  - 設定ファイル形式: `{"command": "redmine", "args": ["mcp"]}`
-  - MCPサーバー名: `redmine`
-  - MCPサーバー説明: `Redmine ticket management via MCP`
 
 ### List Commands Design (User/Project/Status)
 - **責任**: Redmineに登録されているマスターデータの一覧表示
@@ -475,36 +418,33 @@ APIキーベースの認証により安全な通信を実現し、設定はYAML�
   - YAML形式での設定の永続化
   - 複数プロファイルの管理
   - デフォルト値の提供
-  - 設定の暗号化（APIキー等）
 
 ## データモデル
 
 ### 設定ファイル構造
 ```yaml
-currentProfile: default
+# config.yml
+current_profile: default
 profiles:
   default:
-    name: default
     url: https://redmine.example.com
-    apiKey: <encrypted_key>
-    defaultProject: myproject
-    preferences: null
-  staging:
-    name: staging
-    url: https://redmine-staging.example.com
-    apiKey: <encrypted_key>
-    defaultProject: null
-    preferences: null
-preferences:
-  defaultFormat: table
-  pageSize: 20
-  useColors: true
-  dateFormat: "yyyy-MM-dd HH:mm:ss"
-  editor: null
-  timeFormat: "HH:mm:ss"
-  time:
-    format: relative  # relative | absolute | utc
-    timezone: system  # system | UTC | Asia/Tokyo など
+    auth_storage: keyring   # keyring | file
+    default_project: myproject
+    user_name: jdoe
+time_format: relative       # relative | absolute | utc
+output_format: table        # table | json
+page_size: 30
+timezone: system            # C#版だけのキー（system | UTC | Asia/Tokyo など）
+editor: null                # C#版だけのキー
+```
+
+Go、Rust、Blood版と同じキーを使います。以前の版が書いた `preferences` は読み込み時に最上位のキーへ移し、次の保存時に取り除きます。
+
+```yaml
+# credentials.yml（--insecure-storage を使った場合だけ作成）
+profiles:
+  https://redmine.example.com|default:   # <正規化したURL>|<プロファイル名>
+    api_key: <APIキー>
 ```
 
 ### C#モデル定義
@@ -542,8 +482,23 @@ public class Issue : IEquatable<Issue>
     [JsonPropertyName("done_ratio")]
     public int? DoneRatio { get; set; }
     
+    [JsonPropertyName("start_date")]
+    public DateOnly? StartDate { get; set; }
+
     [JsonPropertyName("due_date")]
-    public DateTime? DueDate { get; set; }
+    public DateOnly? DueDate { get; set; }
+
+    [JsonPropertyName("closed_on")]
+    public DateTime? ClosedOn { get; set; }
+
+    [JsonPropertyName("estimated_hours")]
+    public decimal? EstimatedHours { get; set; }
+
+    [JsonPropertyName("is_private")]
+    public bool? IsPrivate { get; set; }
+
+    [JsonPropertyName("custom_fields")]
+    public JsonElement? CustomFields { get; set; }
     
     [JsonPropertyName("journals")]
     public List<Journal>? Journals { get; set; }
@@ -665,10 +620,6 @@ public partial class Config
     public string CurrentProfile { get; set; } = "default";
     public Dictionary<string, Profile> Profiles { get; set; } = new();
     public Preferences Preferences { get; set; } = new();
-    
-    // APIキーの暗号化・復号化メソッド
-    private static string EncryptApiKey(string apiKey);
-    private static string DecryptApiKey(string encryptedApiKey);
 }
 
 // Profile.cs
@@ -677,7 +628,7 @@ public partial class Profile
 {
     public string Name { get; set; } = string.Empty;
     public string Url { get; set; } = string.Empty;
-    public string ApiKey { get; set; } = string.Empty;
+    public AuthStorage AuthStorage { get; set; } = AuthStorage.Keyring;
     public string? DefaultProject { get; set; }
     public Preferences? Preferences { get; set; }
 }
@@ -687,7 +638,7 @@ public partial class Profile
 public partial class Preferences
 {
     public string DefaultFormat { get; set; } = "table";
-    public int PageSize { get; set; } = 20;
+    public int PageSize { get; set; } = 30;
     public bool UseColors { get; set; } = true;
     public string DateFormat { get; set; } = "yyyy-MM-dd HH:mm:ss";
     public string? Editor { get; set; }
@@ -828,9 +779,7 @@ public interface IRedmineApiClient
     
     Task AddCommentAsync(int issueId, string comment, CancellationToken cancellationToken = default);
     
-    Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default);
-    
-    Task<bool> TestConnectionAsync(string url, string apiKey, CancellationToken cancellationToken = default);
+    Task<User> GetCurrentUserAsync(string url, string apiKey, CancellationToken cancellationToken = default);
     
     Task<Attachment> GetAttachmentAsync(int id, CancellationToken cancellationToken = default);
     
@@ -854,7 +803,7 @@ public interface IJsonFormatter
     void FormatIssues(List<Issue> issues);
     void FormatIssueDetails(Issue issue);
     void FormatAttachments(List<Attachment> attachments);
-    void FormatObject<T>(T obj);
+    void FormatCloseResult(IssueCloseResult result);
 }
 
 // ITimeHelper.cs
@@ -874,21 +823,6 @@ public enum TimeFormat
     Absolute,    // Local time "2025-01-22 09:30"
     Utc          // UTC time "2025-01-22 00:30 UTC"
 }
-```
-
-### 設定管理の暗号化
-
-APIキーの保護のため、プラットフォーム固有の暗号化を実装します。
-
-- **Windows**: Data Protection API (DPAPI) を使用
-- **macOS/Linux**: Base64エンコーディング（将来的にKeychain/Secret Serviceに対応予定）
-
-```csharp
-// Windows環境での暗号化例
-var encrypted = ProtectedData.Protect(
-    Encoding.UTF8.GetBytes(apiKey), 
-    _entropy, 
-    DataProtectionScope.CurrentUser);
 ```
 
 ## データフロー
@@ -946,13 +880,6 @@ public class RedmineApiException : Exception
         ApiError = apiError;
     }
 }
-
-// Pollyによるリトライポリシー
-services.AddHttpClient<IRedmineApiClient, RedmineApiClient>()
-    .AddPolicyHandler(HttpPolicyExtensions
-        .HandleTransientHttpError()
-        .WaitAndRetryAsync(3, retryAttempt => 
-            TimeSpan.FromSeconds(Math.Pow(2, retryAttempt))));
 ```
 
 ## 実装状況の注記
@@ -975,7 +902,7 @@ services.AddHttpClient<IRedmineApiClient, RedmineApiClient>()
 ### テスト対象
 - コマンドパーサーの正確性
 - API通信のエラーハンドリング
-- 設定ファイルの互換性（暗号化/復号化を含む）
+- 設定ファイルの互換性
 - 出力フォーマットの正確性
 - ファイルシステム操作（System.IO.Abstractionsを使用）
 
@@ -1047,7 +974,7 @@ Please run 'redmine auth login' to set up your credentials
 
 # バージョン情報（--version）
 redmine v0.8.0 (RedmineCLI)
-Built with .NET 9.0 (Native AOT)
+Built with .NET 10.0 (Native AOT)
 
 # ライセンス情報（--license）
 RedmineCLI - MIT License
@@ -1059,15 +986,10 @@ Third-party Dependencies:
 - VYaml v1.2.0 (MIT)
 - StbImageSharp v2.30.15 (Public Domain)
 - System.IO.Abstractions v22.0.15 (MIT)
-- System.Security.Cryptography.ProtectedData v9.0.7 (MIT)
-- Microsoft.Extensions.Http v9.0.7 (MIT)
-- Polly.Extensions.Http v3.0.0 (BSD-3-Clause)
-- Microsoft.Extensions.DependencyInjection v9.0.7 (MIT)
-- Microsoft.Extensions.Configuration v9.0.7 (MIT)
-- Microsoft.Extensions.Configuration.Binder v9.0.7 (MIT)
-- Microsoft.Extensions.Logging v9.0.7 (MIT)
-- Microsoft.Extensions.Logging.Console v9.0.7 (MIT)
-- System.Text.Json v9.0.7 (MIT)
+- Microsoft.Extensions.Http v10.0.16 (MIT)
+- Microsoft.Extensions.DependencyInjection v10.0.16 (MIT)
+- Microsoft.Extensions.Logging v10.0.16 (MIT)
+- Microsoft.Extensions.Logging.Console v10.0.16 (MIT)
 
 See THIRD-PARTY-NOTICES.txt for full license texts.
 ```
@@ -1196,7 +1118,7 @@ public class ExtensionExecutor
         var env = new Dictionary<string, string>
         {
             ["REDMINE_URL"] = profile.Url,
-            ["REDMINE_API_KEY"] = profile.ApiKey,
+            ["REDMINE_API_KEY"] = _credentialService.Resolve(profile)?.Value ?? "",
             ["REDMINE_USER"] = profile.Username,
             ["REDMINE_PROJECT"] = profile.DefaultProject ?? "",
             ["REDMINE_CONFIG_DIR"] = _configService.GetConfigDirectory(),
@@ -1207,9 +1129,10 @@ public class ExtensionExecutor
         var processInfo = new ProcessStartInfo
         {
             FileName = $"redmine-{extensionName}",
-            Arguments = string.Join(" ", args),
             UseShellExecute = false
         };
+        foreach (var arg in args)
+            processInfo.ArgumentList.Add(arg);
         
         foreach (var (key, value) in env)
             processInfo.Environment[key] = value;

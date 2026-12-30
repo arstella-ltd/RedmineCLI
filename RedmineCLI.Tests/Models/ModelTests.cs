@@ -238,7 +238,7 @@ public class ModelTests
 
         // Act & Assert
         preferences.DefaultFormat.Should().Be("table");
-        preferences.PageSize.Should().Be(20);
+        preferences.PageSize.Should().Be(30);
         preferences.UseColors.Should().BeTrue();
         preferences.DateFormat.Should().Be("yyyy-MM-dd HH:mm:ss");
         preferences.Editor.Should().BeNull();

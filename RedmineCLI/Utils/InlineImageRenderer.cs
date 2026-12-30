@@ -84,7 +84,7 @@ namespace RedmineCLI.Utils
 
                 // 画像参照を色付きで表示
                 var imageRef = text.Substring(start, end - start);
-                AnsiConsole.Markup($"[cyan]{Markup.Escape(imageRef)}[/]");
+                AnsiConsole.Markup($"[cyan]{TerminalText.Escape(imageRef)}[/]");
 
                 // 画像を表示（showImagesがtrueで、対応する添付ファイルがある場合）
                 if (showImages)
@@ -116,22 +116,10 @@ namespace RedmineCLI.Utils
             if (_apiClient == null)
                 return;
 
-            var httpClient = (_apiClient as RedmineApiClient)?.GetHttpClient();
-            var apiKey = (_apiClient as RedmineApiClient)?.GetApiKey();
+            // サムネイルの場合は小さめに表示
+            int maxWidth = isThumbnail ? 100 : 200;
 
-            if (httpClient != null)
-            {
-                // サムネイルの場合は小さめに表示
-                int maxWidth = isThumbnail ? 100 : 200;
-
-                SixelImageRenderer.RenderActualImage(
-                    attachment.ContentUrl,
-                    httpClient,
-                    apiKey,
-                    attachment.Filename,
-                    maxWidth
-                );
-            }
+            SixelImageRenderer.RenderActualImage(_apiClient, attachment.ContentUrl, attachment.Filename, maxWidth);
         }
     }
 }

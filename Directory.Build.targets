@@ -1,0 +1,20 @@
+<Project>
+  <!--
+    SDK 10.0.103 は Native AOT の部品を 10.0.3 に固定しており、GHSA-p3jp-9v83-76w9 (修正版 10.0.14) に該当する。
+    同梱版が 10.0.14 以上の SDK を全環境で使うようになったら、このファイルを削除する。
+  -->
+  <PropertyGroup>
+    <PatchedNetVersion>10.0.16</PatchedNetVersion>
+  </PropertyGroup>
+  <Target Name="PatchAotPacks" BeforeTargets="ProcessFrameworkReferences"
+          Condition="$([MSBuild]::VersionLessThan('$(BundledNETCoreAppPackageVersion)', '$(PatchedNetVersion)'))">
+    <ItemGroup>
+      <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler"
+                           Condition="'%(KnownILCompilerPack.TargetFramework)' == 'net10.0'"
+                           ILCompilerPackVersion="$(PatchedNetVersion)" />
+      <KnownRuntimePack Update="Microsoft.NETCore.App"
+                        Condition="'%(KnownRuntimePack.TargetFramework)' == 'net10.0'"
+                        LatestRuntimeFrameworkVersion="$(PatchedNetVersion)" />
+    </ItemGroup>
+  </Target>
+</Project>

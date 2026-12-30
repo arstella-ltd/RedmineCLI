@@ -3,6 +3,7 @@ using System.CommandLine;
 using Microsoft.Extensions.Logging;
 
 using RedmineCLI.Services;
+using RedmineCLI.Utils;
 
 using Spectre.Console;
 
@@ -27,7 +28,7 @@ public class ConfigCommand
         // Set command
         var setCommand = new Command("set", "Set a configuration value");
         var keyArgument = new Argument<string>("key");
-        keyArgument.Description = "Configuration key (e.g., time.format)";
+        keyArgument.Description = "Configuration key (e.g., time_format)";
         var valueArgument = new Argument<string>("value");
         valueArgument.Description = "Configuration value";
 
@@ -41,7 +42,7 @@ public class ConfigCommand
 
             if (key == null || value == null)
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] Key and value are required");
+                ErrorConsole.Error("Key and value are required");
                 Environment.ExitCode = 1;
                 return;
             }
@@ -64,7 +65,7 @@ public class ConfigCommand
 
             if (key == null)
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] Key is required");
+                ErrorConsole.Error("Key is required");
                 Environment.ExitCode = 1;
                 return;
             }
@@ -99,63 +100,23 @@ public class ConfigCommand
         {
             _logger.LogDebug("Setting configuration key: {Key} = {Value}", key, value);
 
-            var config = await _configService.LoadConfigAsync();
-
-            // Handle different configuration keys
-            switch (key.ToLower())
+            if (ConfigKey.Find(key) is not { } configKey)
             {
-                case "time.format":
-                    var validFormats = new[] { "relative", "absolute", "utc" };
-                    if (!validFormats.Contains(value.ToLower()))
-                    {
-                        AnsiConsole.MarkupLine($"[red]Error:[/] Invalid time format. Valid values are: {string.Join(", ", validFormats)}");
-                        return 1;
-                    }
-                    config.Preferences.Time.Format = value.ToLower();
-                    break;
-
-                case "time.timezone":
-                    config.Preferences.Time.Timezone = value;
-                    break;
-
-                case "defaultformat":
-                    var validOutputFormats = new[] { "table", "json" };
-                    if (!validOutputFormats.Contains(value.ToLower()))
-                    {
-                        AnsiConsole.MarkupLine($"[red]Error:[/] Invalid default format. Valid values are: {string.Join(", ", validOutputFormats)}");
-                        return 1;
-                    }
-                    config.Preferences.DefaultFormat = value.ToLower();
-                    break;
-
-                case "pagesize":
-                    if (!int.TryParse(value, out var pageSize) || pageSize < 1 || pageSize > 100)
-                    {
-                        AnsiConsole.MarkupLine("[red]Error:[/] Page size must be a number between 1 and 100");
-                        return 1;
-                    }
-                    config.Preferences.PageSize = pageSize;
-                    break;
-
-                case "editor":
-                    config.Preferences.Editor = value;
-                    break;
-
-                default:
-                    AnsiConsole.MarkupLine($"[red]Error:[/] Unknown configuration key: {key}");
-                    AnsiConsole.MarkupLine("[dim]Available keys: time.format, time.timezone, defaultformat, pagesize, editor[/]");
-                    return 1;
+                DisplayUnknownKey(key);
+                return 1;
             }
 
+            var config = await _configService.LoadConfigAsync();
+            configKey.Set(config, value);
             await _configService.SaveConfigAsync(config);
-            AnsiConsole.MarkupLine($"[green]✓[/] Configuration updated: {key} = {value}");
+            AnsiConsole.MarkupLine($"[green]✓[/] Configuration updated: {Markup.Escape(configKey.Name)} = {Markup.Escape(value)}");
 
             return 0;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to set configuration");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
     }
@@ -166,31 +127,19 @@ public class ConfigCommand
         {
             _logger.LogDebug("Getting configuration key: {Key}", key);
 
-            var config = await _configService.LoadConfigAsync();
-
-            string? value = key.ToLower() switch
+            if (ConfigKey.Find(key) is not { } configKey)
             {
-                "time.format" => config.Preferences.Time.Format,
-                "time.timezone" => config.Preferences.Time.Timezone,
-                "defaultformat" => config.Preferences.DefaultFormat,
-                "pagesize" => config.Preferences.PageSize.ToString(),
-                "editor" => config.Preferences.Editor,
-                _ => null
-            };
-
-            if (value == null)
-            {
-                AnsiConsole.MarkupLine($"[red]Error:[/] Unknown configuration key: {key}");
+                DisplayUnknownKey(key);
                 return 1;
             }
 
-            AnsiConsole.WriteLine(value);
+            AnsiConsole.WriteLine(configKey.Get(await _configService.LoadConfigAsync()) ?? string.Empty);
             return 0;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to get configuration");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
     }
@@ -210,22 +159,20 @@ public class ConfigCommand
             table.AddColumn("Key");
             table.AddColumn("Value");
 
-            // Preferences
-            table.AddRow("time.format", config.Preferences.Time.Format);
-            table.AddRow("time.timezone", config.Preferences.Time.Timezone);
-            table.AddRow("defaultformat", config.Preferences.DefaultFormat);
-            table.AddRow("pagesize", config.Preferences.PageSize.ToString());
-            table.AddRow("editor", config.Preferences.Editor ?? "[dim](not set)[/]");
+            foreach (var key in ConfigKey.All)
+            {
+                table.AddRow(key.Name, key.Get(config) is { } value ? Markup.Escape(value) : "[dim](not set)[/]");
+            }
 
             AnsiConsole.Write(table);
 
             // Current profile info
             AnsiConsole.WriteLine();
-            AnsiConsole.MarkupLine($"[bold]Current Profile:[/] {config.CurrentProfile}");
+            AnsiConsole.MarkupLine($"[bold]Current Profile:[/] {Markup.Escape(config.CurrentProfile)}");
 
             if (config.Profiles.TryGetValue(config.CurrentProfile, out var profile))
             {
-                AnsiConsole.MarkupLine($"[dim]Server URL: {profile.Url}[/]");
+                AnsiConsole.MarkupLine($"[dim]Server URL: {Markup.Escape(profile.Url)}[/]");
             }
 
             return 0;
@@ -233,8 +180,14 @@ public class ConfigCommand
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to list configuration");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
+    }
+
+    private static void DisplayUnknownKey(string key)
+    {
+        ErrorConsole.Error($"Unknown configuration key: {key}");
+        ErrorConsole.Hint($"Available keys: {string.Join(", ", ConfigKey.All.Select(k => k.Name))}");
     }
 }

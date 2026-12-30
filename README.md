@@ -76,15 +76,31 @@ RID (Runtime Identifier)
 ### 認証
 
 ```bash
-# Redmineサーバーに接続
+# Redmineサーバーに接続（対話形式。APIキーの入力は表示されません）
 redmine auth login
 
-# 接続状態を確認
+# 標準入力からAPIキーを渡して接続（スクリプト向け）
+printf '%s' "$KEY" | redmine auth login --url https://redmine.example.com --with-token
+
+# OSのキーリングが使えない環境で、平文の credentials.yml に保存
+redmine auth login --insecure-storage
+
+# プロファイル、URL、APIキーの取得元（env / keyring / file）、接続状態を確認
 redmine auth status
 
-# ログアウト
+# 保存したAPIキーを削除
 redmine auth logout
 ```
+
+APIキーは次の順に探します。
+
+1. 環境変数 `REDMINE_API_KEY`（保存されません）。`REDMINE_URL` も指定すると、保存済みのプロファイルではなくその URL に接続します
+2. プロファイルの保存先。既定はOSのキーリング（Windows 資格情報マネージャー、macOS キーチェーン、Linux の Secret Service）、`--insecure-storage` で接続した場合は `credentials.yml`
+
+APIキーは、接続先とスキーム、ホスト、ポートが一致するURLにだけ送ります。サーバーが別のURLへ転送した場合、更新と `auth login` は中止します。
+
+キーリングが使えないときに、平文の保存へ自動で切り替えることはありません。Linuxでは `secret-tool`（`libsecret-tools`）が必要です。
+0.9.3以前の `config.yml` に保存されたAPIキーは読み込みません。`redmine auth login` をもう一度実行してください。
 
 ### チケット管理
 
@@ -186,14 +202,21 @@ redmine priority list --json
 
 ```bash
 # 設定値を変更
-redmine config set default-project myproject
+redmine config set default_project myproject
+redmine config set output_format json   # issue list の既定の出力形式（table / json）
+redmine config set page_size 50         # issue list の既定の件数（1〜100、初期値 30）
+redmine config set time_format utc      # relative / absolute / utc
+redmine config set current_profile work # 使用するプロファイル
 
 # 設定値を確認
-redmine config get default-project
+redmine config get default_project
 
 # すべての設定を表示
 redmine config list
 ```
+
+`output_format` を `json` にした場合も、`redmine issue list --json=false` で表形式に戻せます。
+以前のキー名 `time.format`、`defaultformat`、`pagesize` も使えます。
 
 ## Sixelプロトコルサポート
 
@@ -222,6 +245,9 @@ export SIXEL_SUPPORT=1
 - Windows: `%APPDATA%\redmine\config.yml`
 - macOS/Linux: `~/.config/redmine/config.yml`
 
+`config.yml` にAPIキーは含まれません。`--insecure-storage` を使った場合だけ、同じフォルダーの `credentials.yml` にAPIキーが平文で保存されます（本人だけが読み書きできる権限になります）。
+保存先のフォルダーは環境変数 `REDMINE_CONFIG_DIR` で変更できます。
+
 ## その他のコマンド
 
 ```bash
@@ -243,7 +269,7 @@ redmine llms
 
 ### 必要な環境
 
-- .NET 9 SDK
+- .NET 10 SDK
 - Visual Studio 2022 または VS Code
 
 ### ビルド

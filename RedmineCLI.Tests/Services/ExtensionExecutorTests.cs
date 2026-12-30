@@ -1,180 +1,189 @@
-using System.Diagnostics;
-
 using FluentAssertions;
 
 using Microsoft.Extensions.Logging;
 
 using NSubstitute;
 
+using RedmineCLI.Credentials;
+using RedmineCLI.Exceptions;
 using RedmineCLI.Extensions;
+using RedmineCLI.Models;
 using RedmineCLI.Services;
-
-using Xunit;
+using RedmineCLI.Tests.TestInfrastructure;
 
 namespace RedmineCLI.Tests.Services;
 
-public class ExtensionExecutorTests
+/// <summary>
+/// 実際に拡張機能のスクリプトを起動し、引数と環境変数が届くことを確かめる
+/// </summary>
+[Collection("AnsiConsole")]
+public sealed class ExtensionExecutorTests : IDisposable
 {
-    private readonly IConfigService _mockConfigService;
-    private readonly ILogger<ExtensionExecutor> _mockLogger;
-    private readonly IExtensionExecutor _sut;
+    private readonly string _directory = Directory.CreateTempSubdirectory("redmine ext ").FullName;
+    private readonly string _name = $"test{Guid.NewGuid():N}";
+    private readonly EnvironmentVariableScope _path;
+    private readonly EnvironmentVariableScope _apiKey = new("REDMINE_API_KEY", null);
+    private readonly IConfigService _configService = Substitute.For<IConfigService>();
+    private readonly ICredentialService _credentialService = Substitute.For<ICredentialService>();
+    private readonly ExtensionExecutor _executor;
 
     public ExtensionExecutorTests()
     {
-        _mockConfigService = Substitute.For<IConfigService>();
-        _mockLogger = Substitute.For<ILogger<ExtensionExecutor>>();
-        _sut = new ExtensionExecutor(_mockConfigService, _mockLogger);
+        _path = new EnvironmentVariableScope("PATH", _directory + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"));
+        _executor = new ExtensionExecutor(_configService, _credentialService, Substitute.For<ILogger<ExtensionExecutor>>());
     }
 
-    [Fact]
-    public void Execute_Should_RunExtension_When_ExtensionExists()
+    public void Dispose()
+    {
+        _path.Dispose();
+        _apiKey.Dispose();
+        Directory.Delete(_directory, recursive: true);
+    }
+
+    private string OutputPath => Path.Combine(_directory, "out.txt");
+
+    private void WriteExtension(string windowsBody, string unixBody)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(Path.Combine(_directory, $"redmine-{_name}.cmd"), $"@echo off\r\n{windowsBody}\r\n");
+            return;
+        }
+
+        var path = Path.Combine(_directory, $"redmine-{_name}");
+        File.WriteAllText(path, $"#!/bin/sh\n{unixBody}\n");
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
+    [Theory]
+    [InlineData("plain")]
+    [InlineData("two words")]
+    [InlineData("a&echo injected")]
+    [InlineData("100%PATH%")]
+    [InlineData("^caret|pipe>file")]
+    [InlineData("!bang!")]
+    public async Task Execute_Should_PassArgumentUnchanged(string argument)
     {
         // Arrange
-        const string extensionName = "test";
-        string[] args = ["list", "--all"];
-        var config = new RedmineCLI.Models.Config
-        {
-            CurrentProfile = "default",
-            Profiles = new Dictionary<string, RedmineCLI.Models.Profile>
-            {
-                ["default"] = new()
-                {
-                    Name = "default",
-                    Url = "https://redmine.example.com",
-                    ApiKey = "test-api-key"
-                }
-            }
-        };
-
-        _mockConfigService.LoadConfigAsync().Returns(config);
-
-        // Mock the FindExtension method to return a test path
-        var mockExecutor = Substitute.ForPartsOf<ExtensionExecutor>(_mockConfigService, _mockLogger);
-        mockExecutor.FindExtension(extensionName).Returns("/path/to/redmine-test");
+        WriteExtension("""(set /p "=[%~1][%~2]" <nul) >"%~dp0out.txt" """, """printf '[%s][%s]' "$1" "$2" > "$(dirname "$0")/out.txt" """);
 
         // Act
-        // Note: This test would need process mocking in a real implementation
-        // For now, we're testing the interface and logic flow
-        var extensionPath = mockExecutor.FindExtension(extensionName);
+        var result = await _executor.ExecuteAsync(_name, [argument, "next"]);
 
         // Assert
-        extensionPath.Should().NotBeNull();
-        extensionPath.Should().EndWith("redmine-test");
+        result.Should().BeOneOf(0, 1); // set /p は入力が空だと 1 を返す
+        (await File.ReadAllTextAsync(OutputPath)).Should().Be($"[{argument}][next]");
+    }
+
+    [Theory]
+    [InlineData("say \"hi there\"")]
+    [InlineData("dir with space\\")]
+    [InlineData("")]
+    public void CreateStartInfo_Should_UseArgumentList_When_ExtensionIsExecutable(string argument)
+    {
+        var startInfo = ExtensionExecutor.CreateStartInfo(Path.Combine(_directory, "redmine-x.exe"), ["a", argument]);
+
+        startInfo.ArgumentList.Should().Equal("a", argument);
+        startInfo.Arguments.Should().BeEmpty();
+    }
+
+    [WindowsFact]
+    public void CreateStartInfo_Should_RejectLineBreaks_When_ExtensionIsBatchFile()
+    {
+        var act = () => ExtensionExecutor.CreateStartInfo(Path.Combine(_directory, "redmine-x.cmd"), ["a\nb"]);
+
+        act.Should().Throw<ValidationException>();
     }
 
     [Fact]
-    public async Task Execute_Should_PassEnvironmentVariables_When_ProfileActive()
+    public async Task Execute_Should_PassProfileAsEnvironmentVariables()
     {
         // Arrange
-        string[] args = ["list"];
-        var config = new RedmineCLI.Models.Config
+        var profile = new Profile
         {
-            CurrentProfile = "production",
-            Profiles = new Dictionary<string, RedmineCLI.Models.Profile>
+            Name = "work",
+            Url = "https://example.com/redmine",
+            UserName = "jdoe",
+            DefaultProject = "main",
+            TimeFormat = TimeFormat.Absolute,
+            OutputFormat = "json"
+        };
+        _configService.GetActiveProfileAsync().Returns(profile);
+        _credentialService.Resolve(profile).Returns(new ResolvedApiKey("secret", ApiKeySource.Keyring));
+        using var _ = new EnvironmentVariableScope("REDMINE_CONFIG_DIR", _directory);
+        WriteExtension("set REDMINE_>\"%~dp0out.txt\"", "env | grep ^REDMINE_ > \"$(dirname \"$0\")/out.txt\"");
+
+        // Act
+        await _executor.ExecuteAsync(_name, []);
+
+        // Assert
+        (await File.ReadAllLinesAsync(OutputPath)).Should().BeEquivalentTo(
+            "REDMINE_URL=https://example.com/redmine",
+            "REDMINE_API_KEY=secret",
+            "REDMINE_USER=jdoe",
+            "REDMINE_PROJECT=main",
+            "REDMINE_TIME_FORMAT=Absolute",
+            "REDMINE_OUTPUT_FORMAT=json",
+            $"REDMINE_CONFIG_DIR={_directory}");
+    }
+
+    [Fact]
+    public async Task Execute_Should_PreferTopLevelConfigPreferences_Over_ProfileDefaults()
+    {
+        // Arrange
+        var profile = new Profile
+        {
+            Name = "work",
+            Url = "https://example.com/redmine",
+            TimeFormat = TimeFormat.Relative,
+            OutputFormat = "table"
+        };
+        var config = new Config
+        {
+            CurrentProfile = "work",
+            Profiles = new Dictionary<string, Profile> { ["work"] = profile },
+            Preferences = new Preferences
             {
-                ["production"] = new()
-                {
-                    Name = "production",
-                    Url = "https://redmine.prod.com",
-                    ApiKey = "prod-api-key",
-                    DefaultProject = "main-project",
-                    TimeFormat = RedmineCLI.Models.TimeFormat.Absolute,
-                    OutputFormat = "json"
-                }
+                DefaultFormat = "json",
+                Time = new TimeSettings { Format = "utc" }
             }
         };
+        _configService.LoadConfigAsync().Returns(config);
+        _configService.GetActiveProfileAsync().Returns(profile);
+        _credentialService.Resolve(profile).Returns(new ResolvedApiKey("secret", ApiKeySource.Keyring));
+        using var _ = new EnvironmentVariableScope("REDMINE_CONFIG_DIR", _directory);
+        WriteExtension("set REDMINE_>\"%~dp0out.txt\"", "env | grep ^REDMINE_ > \"$(dirname \"$0\")/out.txt\"");
 
-        _mockConfigService.LoadConfigAsync().Returns(config);
+        // Act
+        await _executor.ExecuteAsync(_name, []);
 
-        // Act & Assert
-        // In a real test, we would verify that environment variables are set correctly
-        // This would require process start info mocking
-        await _mockConfigService.LoadConfigAsync();
-        config.CurrentProfile.Should().Be("production");
-        config.Profiles["production"].Url.Should().Be("https://redmine.prod.com");
+        // Assert
+        (await File.ReadAllLinesAsync(OutputPath)).Should().Contain("REDMINE_TIME_FORMAT=utc");
+        (await File.ReadAllLinesAsync(OutputPath)).Should().Contain("REDMINE_OUTPUT_FORMAT=json");
+    }
+
+    [Fact]
+    public async Task Execute_Should_RunAndReturnExitCode_When_KeyringIsUnavailable()
+    {
+        _configService.GetActiveProfileAsync().Returns(new Profile { Name = "work", Url = "https://example.com" });
+        _credentialService.Resolve(Arg.Any<Profile>()).Returns(_ => throw new ApiKeyStoreException("locked"));
+        WriteExtension("exit /b 7", "exit 7");
+
+        (await _executor.ExecuteAsync(_name, [])).Should().Be(7);
     }
 
     [Fact]
     public async Task Execute_Should_ReturnError_When_ExtensionNotFound()
     {
-        // Arrange
-        const string extensionName = "nonexistent";
-        string[] args = ["list"];
-
-        var mockExecutor = Substitute.ForPartsOf<ExtensionExecutor>(_mockConfigService, _mockLogger);
-        mockExecutor.FindExtension(extensionName).Returns((string?)null);
-
-        // Act
-        var result = await mockExecutor.ExecuteAsync(extensionName, args);
-
-        // Assert
-        result.Should().Be(1);
-        _mockLogger.Received(1).LogError("Extension 'redmine-nonexistent' not found.");
+        _executor.FindExtension(_name).Should().BeNull();
+        (await _executor.ExecuteAsync(_name, [])).Should().Be(1);
     }
 
     [Fact]
-    public void Execute_Should_PropagateExitCode_When_ExtensionFails()
+    public void ListExtensions_Should_IncludeExtensionOnPath()
     {
-        // Arrange
-        const string extensionName = "failing";
-        string[] args = ["error"];
+        WriteExtension("exit /b 0", "exit 0");
 
-        var config = new RedmineCLI.Models.Config
-        {
-            CurrentProfile = "default",
-            Profiles = new Dictionary<string, RedmineCLI.Models.Profile>
-            {
-                ["default"] = new()
-                {
-                    Name = "default",
-                    Url = "https://redmine.example.com",
-                    ApiKey = "test-api-key"
-                }
-            }
-        };
-
-        _mockConfigService.LoadConfigAsync().Returns(config);
-
-        // Mock to simulate a failing extension
-        var mockExecutor = Substitute.ForPartsOf<ExtensionExecutor>(_mockConfigService, _mockLogger);
-        mockExecutor.FindExtension(extensionName).Returns("/path/to/redmine-failing");
-
-        // In a real implementation, we would mock Process.Start to return the exit code
-        // For this test, we're verifying the interface behavior
-
-        // Act & Assert
-        var extensionPath = mockExecutor.FindExtension(extensionName);
-        extensionPath.Should().NotBeNull();
-    }
-
-    [Fact]
-    public void FindExtension_Should_SearchMultiplePaths_When_Looking()
-    {
-        // Arrange
-        const string extensionName = "test";
-        var executor = new ExtensionExecutor(_mockConfigService, _mockLogger);
-
-        // Act
-        var result = executor.FindExtension(extensionName);
-
-        // Assert
-        // The method should search in multiple locations
-        // Since we're not creating actual files, it should return null
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public void ListExtensions_Should_ReturnInstalledExtensions_When_Called()
-    {
-        // Arrange
-        var executor = new ExtensionExecutor(_mockConfigService, _mockLogger);
-
-        // Act
-        var result = executor.ListExtensions();
-
-        // Assert
-        // Without actual extensions installed, should return empty
-        result.Should().NotBeNull();
-        result.Should().BeEmpty();
+        _executor.ListExtensions().Should().Contain(_name);
     }
 }

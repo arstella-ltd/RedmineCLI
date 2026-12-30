@@ -13,6 +13,7 @@ using RedmineCLI.Exceptions;
 using RedmineCLI.Formatters;
 using RedmineCLI.Models;
 using RedmineCLI.Services;
+using RedmineCLI.Tests.TestInfrastructure;
 
 using Spectre.Console.Testing;
 
@@ -41,8 +42,7 @@ public class AttachmentCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync().Returns(Task.FromResult<Profile?>(profile));
 
@@ -274,11 +274,11 @@ public class AttachmentCommandTests
             _configService, _redmineService, _tableFormatter, _jsonFormatter, _fileSystem, console);
 
         // Act
-        var result = await InvokeCommandAsync(command, new[] { "download", "123" });
+        var (result, output) = await new AnsiConsoleTestFixture().ExecuteWithTestConsoleAsync(async errors =>
+            (await InvokeCommandAsync(command, new[] { "download", "123" }), errors.Output));
 
         // Assert
         result.Should().Be(1);
-        var output = console.Output;
         output.Should().Contain("already exists");
         output.Should().Contain("--force");
     }
@@ -304,11 +304,11 @@ public class AttachmentCommandTests
             _configService, _redmineService, _tableFormatter, _jsonFormatter, _fileSystem, console);
 
         // Act
-        var result = await InvokeCommandAsync(command, new[] { "download", "123" });
+        var (result, output) = await new AnsiConsoleTestFixture().ExecuteWithTestConsoleAsync(async errors =>
+            (await InvokeCommandAsync(command, new[] { "download", "123" }), errors.Output));
 
         // Assert
         result.Should().Be(1);
-        var output = console.Output;
         output.Should().Contain("Error");
         output.Should().Contain("Network error");
     }

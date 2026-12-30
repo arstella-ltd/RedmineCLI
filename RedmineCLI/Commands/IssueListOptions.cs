@@ -21,7 +21,7 @@ public class IssueListOptions
     public string? Project { get; set; }
 
     /// <summary>
-    /// 結果の表示件数制限（デフォルト: 30）
+    /// 結果の表示件数制限（未指定の場合は page_size の設定）
     /// </summary>
     public int? Limit { get; set; }
 
@@ -31,9 +31,9 @@ public class IssueListOptions
     public int? Offset { get; set; }
 
     /// <summary>
-    /// JSON形式で出力するかどうか
+    /// JSON形式で出力するかどうか（未指定の場合は output_format の設定）
     /// </summary>
-    public bool Json { get; set; }
+    public bool? Json { get; set; }
 
     /// <summary>
     /// Webブラウザで開くかどうか

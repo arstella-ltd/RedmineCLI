@@ -8,7 +8,7 @@ public class User
     public int Id { get; set; }
 
     [JsonPropertyName("login")]
-    public string Login { get; set; } = string.Empty;
+    public string? Login { get; set; }
 
     [JsonPropertyName("name")]
     public string? Name { get; set; }
@@ -46,5 +46,5 @@ public class User
     }
 
     [JsonPropertyName("created_on")]
-    public DateTime CreatedOn { get; set; }
+    public DateTime? CreatedOn { get; set; }
 }

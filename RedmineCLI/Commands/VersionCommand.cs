@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using RedmineCLI.Exceptions;
 using RedmineCLI.Formatters;
 using RedmineCLI.Services;
+using RedmineCLI.Utils;
 
 using Spectre.Console;
 
@@ -84,13 +85,13 @@ public class VersionCommand
         catch (RedmineApiException ex)
         {
             _logger.LogError(ex, "API error while listing versions");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error while listing versions");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
     }

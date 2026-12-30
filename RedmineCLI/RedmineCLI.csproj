@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>redmine</AssemblyName>
@@ -16,7 +16,6 @@
     <StripSymbols>true</StripSymbols>
     <!-- Suppress AOT/Trimming warnings for third-party libraries -->
     <TrimmerSingleWarn>false</TrimmerSingleWarn>
-    <!-- IL2026: MCP server requires dynamic JSON serialization (intentional) -->
     <!-- IL2104,IL3053: General trimming warnings -->
     <!-- IL2055,IL2057,IL2067,IL2070,IL2072,IL2090: VYaml trimming warnings -->
     <!-- IL3050: VYaml and Spectre.Console AOT warnings -->
@@ -36,22 +35,22 @@
     <PackageReference Include="System.CommandLine" Version="2.0.0-beta6.25358.103" />
     <PackageReference Include="Spectre.Console" Version="0.50.0" />
     <PackageReference Include="System.IO.Abstractions" Version="22.0.15" />
-    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.7" />
     
-    <!-- HTTP and resilience -->
-    <PackageReference Include="Microsoft.Extensions.Http" Version="9.0.7" />
+    <!-- HTTP -->
+    <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.16" />
     
-    <!-- DI and configuration -->
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="9.0.7" />
-    <PackageReference Include="Microsoft.Extensions.Configuration" Version="9.0.7" />
-    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="9.0.7" />
-    <PackageReference Include="Microsoft.Extensions.Logging" Version="9.0.7" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="9.0.7" />
+    <!-- DI and logging -->
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.16" />
     
-    <!-- JSON Source Generator for AOT -->
-    <PackageReference Include="System.Text.Json" Version="9.0.7" />
+    <!-- YAML -->
     <PackageReference Include="VYaml" Version="1.2.0" />
     
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RedmineCLI.Tests" />
   </ItemGroup>
 
   <!-- Project References -->

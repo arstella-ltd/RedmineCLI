@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using NSubstitute;
 
 using RedmineCLI.ApiClient;
+using RedmineCLI.Credentials;
 using RedmineCLI.Exceptions;
 using RedmineCLI.Models;
 using RedmineCLI.Services;
@@ -27,6 +28,7 @@ public class RedmineApiClientTests : IDisposable
     private readonly WireMockServer _mockServer;
     private readonly RedmineApiClient _client;
     private readonly IConfigService _configService;
+    private readonly ICredentialService _credentialService;
     private readonly ILogger<RedmineApiClient> _logger;
     private readonly string _apiKey = "test-api-key-12345";
     private readonly JsonSerializerOptions _jsonOptions;
@@ -35,20 +37,21 @@ public class RedmineApiClientTests : IDisposable
     {
         _mockServer = WireMockServer.Start();
         _configService = Substitute.For<IConfigService>();
+        _credentialService = Substitute.For<ICredentialService>();
+        _credentialService.Resolve(Arg.Any<Profile>()).Returns(new ResolvedApiKey(_apiKey, ApiKeySource.Keyring));
         _logger = Substitute.For<ILogger<RedmineApiClient>>();
 
         // 設定サービスのモック
         var profile = new Profile
         {
             Name = "test",
-            Url = _mockServer.Urls[0],
-            ApiKey = _apiKey
+            Url = _mockServer.Urls[0]
         };
         _configService.GetActiveProfileAsync().Returns(Task.FromResult<Profile?>(profile));
 
         // HTTPクライアントの作成
-        var httpClient = new HttpClient();
-        _client = new RedmineApiClient(httpClient, _configService, _logger);
+        var httpClient = new HttpClient(RedmineConnection.CreateHandler());
+        _client = new RedmineApiClient(httpClient, _configService, _credentialService, _logger);
 
         // JSONオプションの設定
         _jsonOptions = new JsonSerializerOptions(RedmineJsonContext.Default.Options);
@@ -162,21 +165,6 @@ public class RedmineApiClientTests : IDisposable
     #endregion
 
     #region Retry Policy Tests
-
-    [Fact]
-    public async Task GetIssuesAsync_Should_RetryOnTransientErrors_When_RequestFails()
-    {
-        // このテストはPollyリトライポリシーが実装された後に有効化予定
-        // 現在は基本的なHTTPクライアント設定でスキップ
-        await Task.CompletedTask;
-    }
-
-    [Fact]
-    public async Task GetIssuesAsync_Should_ThrowAfterMaxRetries_When_AllAttemptsFail()
-    {
-        // このテストはPollyリトライポリシーが実装された後に有効化予定
-        await Task.CompletedTask;
-    }
 
     [Fact]
     public async Task GetIssuesAsync_Should_NotRetryOnClientErrors_When_BadRequest()
@@ -359,102 +347,98 @@ public class RedmineApiClientTests : IDisposable
         result.Subject.Should().Be("Updated Issue");
     }
 
-    [Fact]
-    public async Task TestConnectionAsync_Should_ReturnTrue_When_ServerResponds()
-    {
-        // Arrange
-        _mockServer
-            .Given(Request.Create()
-                .WithPath("/users/current.json")
-                .UsingGet())
-            .RespondWith(Response.Create()
-                .WithStatusCode(200)
-                .WithBodyAsJson(new { user = new { id = 1, login = "test" } }));
-
-        // Act
-        var result = await _client.TestConnectionAsync();
-
-        // Assert
-        result.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task TestConnectionAsync_Should_ReturnFalse_When_Unauthorized()
-    {
-        // Arrange
-        _mockServer
-            .Given(Request.Create()
-                .WithPath("/users/current.json")
-                .UsingGet())
-            .RespondWith(Response.Create()
-                .WithStatusCode(HttpStatusCode.Unauthorized));
-
-        // Act
-        var result = await _client.TestConnectionAsync();
-
-        // Assert
-        result.Should().BeFalse();
-    }
-
     #endregion
 
     #region Additional Tests
 
-    [Fact]
-    public async Task TestConnectionAsync_Should_ReturnTrue_When_ValidCredentials()
+    [Theory]
+    [InlineData("")]
+    [InlineData("/redmine")]
+    [InlineData("/redmine/")]
+    public async Task GetCurrentUserAsync_WithCredentials_Should_ReturnUser_When_KeyIsValid(string subpath)
     {
         // Arrange
-        var testApiKey = "test-key-456";
-
         _mockServer
             .Given(Request.Create()
-                .WithPath("/users/current.json")
-                .WithHeader("X-Redmine-API-Key", testApiKey)
+                .WithPath($"{subpath.TrimEnd('/')}/users/current.json")
+                .WithHeader("X-Redmine-API-Key", "test-key-456")
                 .UsingGet())
             .RespondWith(Response.Create()
                 .WithStatusCode(200)
                 .WithBodyAsJson(new { user = new { id = 1, login = "test" } }));
 
         // Act
-        var result = await _client.TestConnectionAsync(_mockServer.Urls[0], testApiKey);
+        var result = await _client.GetCurrentUserAsync(_mockServer.Urls[0] + subpath, "test-key-456");
 
         // Assert
-        result.Should().BeTrue();
+        result.Login.Should().Be("test");
     }
 
     [Fact]
-    public async Task TestConnectionAsync_Should_ReturnFalse_When_InvalidCredentials()
+    public async Task GetCurrentUserAsync_WithCredentials_Should_Throw_When_Unauthorized()
     {
         // Arrange
-        var testApiKey = "invalid-key";
-
         _mockServer
-            .Given(Request.Create()
-                .WithPath("/users/current.json")
-                .UsingGet())
-            .RespondWith(Response.Create()
-                .WithStatusCode(401));
+            .Given(Request.Create().WithPath("/users/current.json").UsingGet())
+            .RespondWith(Response.Create().WithStatusCode(401));
 
         // Act
-        var result = await _client.TestConnectionAsync(_mockServer.Urls[0], testApiKey);
+        var act = () => _client.GetCurrentUserAsync(_mockServer.Urls[0], "invalid-key");
 
         // Assert
-        result.Should().BeFalse();
+        (await act.Should().ThrowAsync<RedmineApiException>()).Which.StatusCode.Should().Be(401);
     }
 
     [Fact]
-    public async Task TestConnectionAsync_Should_ReturnFalse_When_NetworkError()
+    public async Task GetCurrentUserAsync_WithCredentials_Should_Throw_When_ResponseIsNotJson()
     {
         // Arrange
-        // Use an IP address that will refuse connections (port 1 is typically closed)
-        var invalidUrl = "http://0.0.0.0:1";
-        var testApiKey = "test-key";
+        _mockServer
+            .Given(Request.Create().WithPath("/users/current.json").UsingGet())
+            .RespondWith(Response.Create().WithStatusCode(200).WithBody("<html>login</html>"));
 
         // Act
-        var result = await _client.TestConnectionAsync(invalidUrl, testApiKey);
+        var act = () => _client.GetCurrentUserAsync(_mockServer.Urls[0], "test-key");
 
         // Assert
-        result.Should().BeFalse();
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*not return a Redmine API response*");
+    }
+
+    [Theory]
+    [InlineData("/redmine")]
+    [InlineData("/redmine/")]
+    public async Task Requests_Should_KeepSubpathOfBaseUrl(string subpath)
+    {
+        // Arrange
+        _configService.GetActiveProfileAsync().Returns(new Profile { Name = "test", Url = _mockServer.Urls[0] + subpath });
+        _mockServer
+            .Given(Request.Create().WithPath("/redmine/issues.json").UsingGet())
+            .RespondWith(Response.Create().WithStatusCode(200).WithBodyAsJson(new { issues = new[] { new { id = 7, subject = "Subpath" } } }));
+        _mockServer
+            .Given(Request.Create().WithPath("/redmine/attachments/download/3").UsingGet())
+            .RespondWith(Response.Create().WithStatusCode(200).WithBody("content"));
+
+        // Act
+        var issues = await _client.GetIssuesAsync(new IssueFilter());
+        using var reader = new StreamReader(await _client.DownloadAttachmentAsync(3));
+
+        // Assert
+        issues.Single().Id.Should().Be(7);
+        (await reader.ReadToEndAsync()).Should().Be("content");
+    }
+
+    [Fact]
+    public async Task Requests_Should_Fail_When_ApiKeyIsMissing()
+    {
+        // Arrange
+        _credentialService.Resolve(Arg.Any<Profile>()).Returns((ResolvedApiKey?)null);
+
+        // Act
+        var act = () => _client.GetIssuesAsync(new IssueFilter());
+
+        // Assert
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("No API key found for profile 'test'*");
+        _mockServer.LogEntries.Should().BeEmpty();
     }
 
     [Fact]

@@ -5,7 +5,7 @@
 ## プロジェクト概要
 
 RedmineCLIは、Redmineチケットを管理するためのコマンドラインインターフェースツールで、GitHub CLI (`gh`) のような体験を提供するよう設計されています。
-高速起動（< 100ms）と小さなバイナリサイズ（< 10MB）を実現するため、.NET 9のNative AOTコンパイルを使用しています。
+高速起動（< 100ms）と小さなバイナリサイズ（< 10MB）を実現するため、.NET 10のNative AOTコンパイルを使用しています。
 実行ファイル名は`redmine`で、プロジェクト名・名前空間は`RedmineCLI`を維持しています。
 
 ## 会話の言語
@@ -26,7 +26,7 @@ RedmineCLIは、Redmineチケットを管理するためのコマンドライン
 ```csharp
 // ✅ 良い例：エラーメッセージは英語
 throw new ValidationException("Status 'resolved' not found");
-Console.WriteLine("Error: Invalid target format. Use 'board:topic' notation");
+ErrorConsole.Error("--url is required when the input is not interactive.");
 
 // ❌ 悪い例：エラーメッセージを日本語にしない
 throw new ValidationException("ステータス 'resolved' が見つかりません");
@@ -134,7 +134,8 @@ dotnet test --filter "FullyQualifiedName=RedmineCLI.Tests.Commands.IssueCommandT
 
 - **Commands/**: System.CommandLineを使用したコマンド実装
 - **Services/**: 依存性注入を使用したビジネスロジック（AOT最適化済み）
-- **ApiClient/**: Pollyリトライポリシーを使用したHTTP通信
+- **Credentials/**: APIキーの保存と取得（環境変数、OSのキーリング、credentials.yml）
+- **ApiClient/**: HttpClientを使用したHTTP通信
 - **Models/**: System.Text.Json Source Generatorsを使用したデータモデル
 - **Formatters/**: Spectre.Consoleを使用した出力フォーマット（テーブル/JSON）
 
@@ -160,6 +161,10 @@ redmine config set <key> <value>  # 設定の変更
 設定ファイルはYAML形式で以下に保存されます。
 - Windows: `%APPDATA%\redmine\config.yml`
 - macOS/Linux: `~/.config/redmine/config.yml`
+- `REDMINE_CONFIG_DIR` を設定すると、そのフォルダーを使用
+
+APIキーは `config.yml` に書かず、OSのキーリング（既定）または `credentials.yml`（`--insecure-storage`）に保存します。
+標準出力はコマンドの結果だけに使い、エラー、警告、ログは標準エラー出力に書きます。
 
 ## 開発ワークフロー
 

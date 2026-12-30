@@ -66,7 +66,7 @@ public class IssueCreateCommandTests
             Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(createdIssue));
 
-        var profile = new Profile { Url = "https://redmine.example.com", ApiKey = "test-key" };
+        var profile = new Profile { Url = "https://redmine.example.com" };
         _configService.GetActiveProfileAsync().Returns(Task.FromResult<Profile?>(profile));
 
         // Act - Note: In actual test, we need to mock console input
@@ -105,7 +105,7 @@ public class IssueCreateCommandTests
             Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(createdIssue));
 
-        var profile = new Profile { Url = "https://redmine.example.com", ApiKey = "test-key" };
+        var profile = new Profile { Url = "https://redmine.example.com" };
         _configService.GetActiveProfileAsync().Returns(Task.FromResult<Profile?>(profile));
 
         // Act
@@ -136,7 +136,7 @@ public class IssueCreateCommandTests
             Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(createdIssue));
 
-        var profile = new Profile { Url = "https://redmine.example.com", ApiKey = "test-key" };
+        var profile = new Profile { Url = "https://redmine.example.com" };
         _configService.GetActiveProfileAsync().Returns(Task.FromResult<Profile?>(profile));
 
         // Act
@@ -153,7 +153,7 @@ public class IssueCreateCommandTests
     {
         // Arrange
         // Test validation for missing title
-        var profile = new Profile { Url = "https://redmine.example.com", ApiKey = "test-key" };
+        var profile = new Profile { Url = "https://redmine.example.com" };
         _configService.GetActiveProfileAsync().Returns(Task.FromResult<Profile?>(profile));
 
         // Act - Title is empty, should return error without calling API
@@ -169,7 +169,7 @@ public class IssueCreateCommandTests
     public async Task Create_Should_OpenBrowser_When_WebOptionIsSet()
     {
         // Arrange
-        var profile = new Profile { Url = "https://redmine.example.com", ApiKey = "test-key" };
+        var profile = new Profile { Url = "https://redmine.example.com" };
         _configService.GetActiveProfileAsync().Returns(Task.FromResult<Profile?>(profile));
 
         // Act - Open browser with project specified
@@ -207,7 +207,7 @@ public class IssueCreateCommandTests
             Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(createdIssue));
 
-        var profile = new Profile { Url = "https://redmine.example.com", ApiKey = "test-key" };
+        var profile = new Profile { Url = "https://redmine.example.com" };
         _configService.GetActiveProfileAsync().Returns(Task.FromResult<Profile?>(profile));
 
         // Act

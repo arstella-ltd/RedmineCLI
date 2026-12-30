@@ -143,7 +143,7 @@ public class ErrorMessageServiceTests
 
         // Assert
         message.Should().Be("No active profile is configured");
-        suggestion.Should().Be("Run 'redmine config set active_profile <profile-name>' to set a profile");
+        suggestion.Should().Be("Run 'redmine config set current_profile <profile-name>' to set a profile");
     }
 
     [Fact]

@@ -73,6 +73,12 @@ public class VersionsResponse
     public List<TargetVersion> Versions { get; set; } = new();
 }
 
+public class TrackersResponse
+{
+    [JsonPropertyName("trackers")]
+    public List<Tracker> Trackers { get; set; } = new();
+}
+
 public class ErrorResponse
 {
     [JsonPropertyName("errors")]
@@ -111,6 +117,12 @@ public class IssueCreateData
     [JsonPropertyName("status_id")]
     public int? StatusId { get; set; }
 
+    [JsonPropertyName("tracker_id")]
+    public int? TrackerId { get; set; }
+
+    [JsonPropertyName("fixed_version_id")]
+    public int? FixedVersionId { get; set; }
+
     [JsonPropertyName("due_date")]
     public DateTime? DueDate { get; set; }
 }
@@ -146,6 +158,10 @@ public class IssueUpdateData
     [JsonPropertyName("priority_id")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? PriorityId { get; set; }
+
+    [JsonPropertyName("fixed_version_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? FixedVersionId { get; set; }
 
     [JsonPropertyName("notes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

@@ -47,7 +47,7 @@ RedmineCLI.Extension.Forum/
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>redmine-forum</AssemblyName>
     <Nullable>enable</Nullable>
     
@@ -62,10 +62,7 @@ RedmineCLI.Extension.Forum/
   
   <ItemGroup>
     <!-- AOT互換のパッケージのみを使用 -->
-    <PackageReference Include="System.Text.Json" Version="9.0.0" />
     <PackageReference Include="System.CommandLine" Version="2.0.0-beta4.22272.1" />
-    <!-- OSキーチェーン認証用の共通ライブラリ -->
-    <ProjectReference Include="../RedmineCLI.Common/RedmineCLI.Common.csproj" />
   </ItemGroup>
 </Project>
 ```
@@ -122,7 +119,12 @@ public class ForumExtension
         
         // 認証情報の取得
         _httpClient = new HttpClient();
-        ConfigureAuthenticationAsync().Wait();
+        var apiKey = Environment.GetEnvironmentVariable("REDMINE_API_KEY");
+        if (string.IsNullOrEmpty(apiKey))
+        {
+            throw new InvalidOperationException("REDMINE_API_KEY not set. Please run 'redmine auth login' first.");
+        }
+        _httpClient.DefaultRequestHeaders.Add("X-Redmine-API-Key", apiKey);
         
         // AOT対応のJsonSerializerOptions
         _jsonOptions = new JsonSerializerOptions
@@ -130,41 +132,6 @@ public class ForumExtension
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             TypeInfoResolver = ForumJsonContext.Default
         };
-    }
-    
-    private async Task ConfigureAuthenticationAsync()
-    {
-        // 1. 環境変数のAPIキーを確認（後方互換性）
-        var apiKey = Environment.GetEnvironmentVariable("REDMINE_API_KEY");
-        if (!string.IsNullOrEmpty(apiKey))
-        {
-            _httpClient.DefaultRequestHeaders.Add("X-Redmine-API-Key", apiKey);
-            return;
-        }
-        
-        // 2. OSキーチェーンから認証情報を取得
-        using var credentialStore = RedmineCLI.Common.Services.CredentialStore.Create();
-        var credential = await credentialStore.GetCredentialAsync(_redmineUrl);
-        
-        if (credential == null)
-        {
-            throw new InvalidOperationException(
-                "No credentials found. Please run 'redmine auth login --save-password' first.");
-        }
-        
-        // 3. ユーザー名/パスワード認証
-        if (!string.IsNullOrEmpty(credential.Username) && !string.IsNullOrEmpty(credential.Password))
-        {
-            var basicAuth = Convert.ToBase64String(
-                System.Text.Encoding.UTF8.GetBytes($"{credential.Username}:{credential.Password}")
-            );
-            _httpClient.DefaultRequestHeaders.Authorization = 
-                new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", basicAuth);
-        }
-        else
-        {
-            throw new InvalidOperationException("Incomplete credentials in keychain.");
-        }
     }
     
     public async Task ListForumsAsync()
@@ -213,7 +180,9 @@ RedmineCLIは、拡張機能に以下の環境変数を自動的に設定しま�
 | `REDMINE_TIME_FORMAT` | 時間表示形式 | `relative` or `absolute` |
 | `REDMINE_OUTPUT_FORMAT` | 出力形式 | `table` or `json` |
 
-**注意**: パスワード認証が必要な場合、拡張機能はRedmineCLI.Commonライブラリを使用してOSキーチェーンから直接取得します（環境変数経由では渡されません）。
+**注意**: `REDMINE_API_KEY` には、RedmineCLIが環境変数、OSのキーリング、`credentials.yml` のいずれかから取得したAPIキーが入ります。拡張機能がキーリングを直接読む必要はありません。
+
+Windowsの `.cmd` / `.bat` 形式の拡張機能には、改行を含む引数を渡せません。
 
 ## ビルドと配布
 
@@ -284,12 +253,8 @@ RedmineCLIは以下の順序で拡張機能を検索します：
 ## セキュリティに関する考慮事項
 
 1. **プロセス分離**: 各拡張機能は独立したプロセスとして実行
-2. **環境変数の保護**: APIキーは環境変数経由で渡される（パスワードは渡さない）
-3. **OSキーチェーン統合**: パスワード認証が必要な場合、拡張機能はRedmineCLI.Commonを使用してOSキーチェーンから直接取得
-4. **認証情報の保護**: 
-   - パスワードは環境変数経由では渡されない
-   - 拡張機能がキーチェーンにアクセスする際は、サーバーURLごとにアクセス制限
-5. **信頼できるソース**: 信頼できるソースからのみ拡張機能をインストール
+2. **環境変数の保護**: APIキーは環境変数経由でのみ渡される（コマンドライン引数には含めない）
+3. **信頼できるソース**: 信頼できるソースからのみ拡張機能をインストール
 
 ## AOT互換性のガイドライン
 

@@ -2,8 +2,8 @@
 
 ## コア技術
 
-- **.NET 9**: 最新版を使用、クロスプラットフォーム対応、Native AOT対応
-- **C# 13**: 最新の言語機能を活用（record型、パターンマッチング等）
+- **.NET 10**: 最新版を使用、クロスプラットフォーム対応、Native AOT対応
+- **C# 14**: 最新の言語機能を活用（record型、パターンマッチング等）
 - **Native AOT**: 高速起動（実測15ms）とネイティブバイナリ（実測15MB）を実現
 - **System.CommandLine** v2.0.0-beta6: Microsoftが提供する最新のCLIフレームワーク
 - **Spectre.Console** v0.50.0: 美しいコンソール出力のためのライブラリ（AOT対応）
@@ -19,15 +19,10 @@
 - **System.CommandLine** v2.0.0-beta6.25358.103
 - **Spectre.Console** v0.50.0
 - **VYaml** v1.2.0（Native AOT対応、[YamlObject]属性でSource Generator使用）
-- **Microsoft.Extensions.DependencyInjection** v9.0.7
-- **Microsoft.Extensions.Http** v9.0.7
-- **Microsoft.Extensions.Logging** v9.0.7
-- **Microsoft.Extensions.Logging.Console** v9.0.7
-- **Microsoft.Extensions.Configuration** v9.0.7
-- **Microsoft.Extensions.Configuration.Binder** v9.0.7
-- **Polly.Extensions.Http** v3.0.0（未使用）
-- **System.Text.Json** v9.0.7（Source Generator対応）
-- **System.Security.Cryptography.ProtectedData** v9.0.7（Windows DPAPI）
+- **Microsoft.Extensions.DependencyInjection** v10.0.16
+- **Microsoft.Extensions.Http** v10.0.16
+- **Microsoft.Extensions.Logging** v10.0.16
+- **Microsoft.Extensions.Logging.Console** v10.0.16
 - **System.IO.Abstractions** v22.0.15
 - **StbImageSharp** v2.30.15（Native AOT対応の画像デコーダー）
 
@@ -78,7 +73,7 @@ authCommand.Add(loginCommand);
 ```csharp
 // オプションの定義
 var urlOption = new Option<string>("--url") { Description = "Redmine server URL" };
-var apiKeyOption = new Option<string>("--api-key") { Description = "API key" };
+var withTokenOption = new Option<bool>("--with-token") { Description = "Read the API key from standard input" };
 
 // デフォルト値の設定
 var profileOption = new Option<string>("--profile") 
@@ -94,7 +89,7 @@ var profileOption = new Option<string>("--profile")
 loginCommand.SetAction(async (parseResult) =>
 {
     var url = parseResult.GetValue(urlOption);
-    var apiKey = parseResult.GetValue(apiKeyOption);
+    var withToken = parseResult.GetValue(withTokenOption);
     // 実際の処理
 });
 ```
@@ -115,8 +110,11 @@ loginCommand.SetAction(async (parseResult) =>
   - Windows: `%APPDATA%\redmine\config.yml`
   - macOS/Linux: `~/.config/redmine/config.yml`
 - **認証情報**
-  - Windows: DPAPI（Data Protection API）を使用してAPIキーを暗号化
-  - macOS/Linux: Base64エンコーディング（注：将来的により安全な方式への移行を検討）
+  - 優先順位: 環境変数 `REDMINE_API_KEY`、プロファイルの保存先（`auth_storage`）
+  - `keyring`（既定）: Windows 資格情報マネージャー、macOS キーチェーン（`security`）、Linux の Secret Service（`secret-tool`）。サービス名は `redmine-cli`、アカウント名は `<正規化したURL>|<プロファイル名>`。Secret Service の属性名は `service` と `username`
+  - `REDMINE_API_KEY` と `REDMINE_URL` の両方がある場合は、保存済みのプロファイルを使わず `REDMINE_URL` に接続する
+  - `file`（`--insecure-storage`）: 平文の `credentials.yml`（`<正規化したURL>|<プロファイル名>` で引く）。Unixは `0600`、Windowsは本人だけのACL
+  - キーリングの失敗時に、平文の保存へ自動で切り替えない
 - **キャッシュ**: 頻繁にアクセスするデータ（プロジェクト一覧など）の一時保存
 - **エラーログ**: デバッグ用のログファイル（オプション）
 
@@ -218,9 +216,9 @@ redmine config get <KEY>
 redmine config list
 
 # 時刻表示設定の例
-redmine config set time.format relative    # 相対時刻表示（デフォルト）
-redmine config set time.format absolute    # ローカル時刻表示
-redmine config set time.format utc         # UTC時刻表示
+redmine config set time_format relative    # 相対時刻表示（デフォルト）
+redmine config set time_format absolute    # ローカル時刻表示
+redmine config set time_format utc         # UTC時刻表示
 redmine config set time.timezone system    # システムのタイムゾーン使用（デフォルト）
 redmine config set time.timezone "Asia/Tokyo"  # 特定のタイムゾーン指定
 

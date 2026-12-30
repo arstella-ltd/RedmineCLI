@@ -37,7 +37,7 @@ RedmineCLIは、Redmineのチケット管理をコマンドラインから効率
 14. WHEN チケット一覧を表示 THEN 更新日時はデフォルトで相対時刻（例：about 2 hours ago）で表示される SHALL
 15. WHEN `--absolute-time` オプションを指定 THEN 日時はローカルタイムゾーンの絶対時刻で表示される SHALL
 16. WHEN `--json` オプションを指定 THEN 日時はISO 8601形式のUTCで出力される SHALL
-17. WHEN `config set time.format` で設定 THEN 指定された形式（relative/absolute/utc）で日時が表示される SHALL
+17. WHEN `config set time_format` で設定 THEN 指定された形式（relative/absolute/utc）で日時が表示される SHALL
 18. WHEN チケット一覧を表示 THEN 期日（Due Date）が設定されている場合は表示される SHALL
 19. WHEN `--sort <field>` オプションを指定 THEN 指定されたフィールドでチケットがソートされる SHALL
 20. WHEN `--sort <field>:asc` または `--sort <field>:desc` を指定 THEN 指定された方向（昇順/降順）でソートされる SHALL
@@ -148,7 +148,7 @@ RedmineCLIは、Redmineのチケット管理をコマンドラインから効率
 8. WHEN ダウンロード先に同名ファイルが存在する THEN 自動的に連番付きのファイル名（例：report_1.pdf）で保存される SHALL
 9. WHEN 複数ファイルを並行ダウンロード中に同名ファイルが存在する THEN スレッドセーフに一意のファイル名が生成される SHALL
 10. WHEN 権限がない添付ファイルをダウンロードしようとする THEN 適切なエラーメッセージ（403 Forbidden）が表示される SHALL
-11. WHEN ネットワークエラーが発生 THEN Pollyによるリトライ処理が実行され、最終的に失敗した場合はエラーメッセージが表示される SHALL
+11. WHEN ネットワークエラーが発生 THEN エラーメッセージが表示される SHALL
 12. WHEN `--json` オプションを指定 THEN 添付ファイル情報がJSON形式で出力される SHALL
 13. WHEN `GetIssueAsync` を呼び出す THEN `include=attachments` パラメータが自動的に含まれる SHALL
 14. WHEN `attachment view <attachment-id>` を実行 THEN 添付ファイルのメタデータ（ファイル名、サイズ、種類、作成者、作成日時、説明）が表示される SHALL
@@ -205,45 +205,19 @@ RedmineCLIは、Redmineのチケット管理をコマンドラインから効率
 12. WHEN `--json` オプションを指定 THEN 結果がJSON形式で出力される SHALL
 
 ### 要求 15
-**ユーザーストーリー:** 拡張機能の開発者として、APIキーが使用できない環境でもユーザー名/パスワード認証を使いたいので、OSのキーチェーンを使用して安全に認証情報を管理できる
+**ユーザーストーリー:** 開発者として、APIキーを平文で残さずに使いたいので、OSのキーリングに保存できる
 
 #### 受け入れ基準
-1. WHEN `redmine auth login --save-password` を実行 THEN ユーザー名とパスワードがOSのキーチェーンに安全に保存される SHALL
-2. WHEN Windows環境で実行 THEN Windows Credential Managerに認証情報が保存される SHALL
-3. WHEN macOS環境で実行 THEN macOS Keychainに認証情報が保存される SHALL
-4. WHEN Linux環境で実行 THEN libsecret（Secret Service API）に認証情報が保存される SHALL
-5. WHEN `redmine auth status` を実行 THEN OSキーチェーンにパスワードが保存されているかどうかが表示される SHALL
-6. WHEN 拡張機能が実行される THEN RedmineCLI.Commonライブラリを使用してOSキーチェーンから認証情報を取得できる SHALL
-7. WHEN 拡張機能がキーチェーンから認証情報を取得 THEN 環境変数経由ではなく直接アクセスすることでセキュリティが確保される SHALL
-8. WHEN `redmine auth logout --clear-keychain` を実行 THEN OSキーチェーンから認証情報が削除される SHALL
-9. WHEN APIキーが設定されている場合 THEN APIキー認証が優先され、キーチェーンの認証情報は使用されない SHALL
-10. WHEN キーチェーンアクセスでエラーが発生 THEN 適切なエラーメッセージが表示される SHALL
-11. WHEN RedmineCLI.Commonライブラリをビルド THEN Native AOT互換（IsAotCompatible: true）として設定される SHALL
-12. WHEN 複数のRedmineサーバーを使用 THEN サーバーURLごとに異なる認証情報をキーチェーンに保存できる SHALL
-
-### 要求 16
-**ユーザーストーリー:** AIエージェント開発者として、Claude CodeからRedmineチケットを操作したいので、Model Context Protocol（MCP）サーバーとして動作する機能がほしい
-
-#### 受け入れ基準
-1. WHEN `redmine mcp` コマンドを実行 THEN MCPサーバーがstdio通信で起動する SHALL
-2. WHEN MCPクライアントが接続 THEN サーバー情報（名前、バージョン）を返す SHALL
-3. WHEN MCPクライアントがツール一覧を要求 THEN 利用可能なRedmine操作ツール一覧を返す SHALL
-4. WHEN `get_issues` ツールを呼び出す THEN フィルタ条件に応じたチケット一覧を返す SHALL
-5. WHEN `get_issue` ツールを呼び出す THEN 指定IDのチケット詳細を返す SHALL
-6. WHEN `create_issue` ツールを呼び出す THEN 新規チケットを作成してIDを返す SHALL
-7. WHEN `update_issue` ツールを呼び出す THEN チケットを更新して結果を返す SHALL
-8. WHEN `add_comment` ツールを呼び出す THEN チケットにコメントを追加する SHALL
-9. WHEN `get_projects` ツールを呼び出す THEN プロジェクト一覧を返す SHALL
-10. WHEN `get_users` ツールを呼び出す THEN ユーザー一覧を返す SHALL
-11. WHEN `get_statuses` ツールを呼び出す THEN ステータス一覧を返す SHALL
-12. WHEN `search` ツールを呼び出す THEN 全文検索結果を返す SHALL
-13. WHEN MCPクライアントがリソース一覧を要求 THEN 利用可能なRedmineリソース一覧を返す SHALL
-14. WHEN `issue://{id}` リソースを要求 THEN 指定チケットの詳細を返す SHALL
-15. WHEN `issues://` リソースを要求 THEN 自分に割り当てられたチケット一覧を返す SHALL
-16. WHEN `project://{id}/issues` リソースを要求 THEN プロジェクトのチケット一覧を返す SHALL
-17. WHEN 認証情報が設定されていない THEN MCPサーバーはエラーメッセージを返す SHALL
-18. WHEN MCPサーバー起動時 THEN 既存の設定ファイルから認証情報を読み込む SHALL
-19. WHEN ツール呼び出しでエラーが発生 THEN JSON-RPC Error形式でエラーを返す SHALL
-20. WHEN `--debug` オプションを指定 THEN デバッグログが標準エラー出力に出力される SHALL
-21. WHEN Claude Code設定ファイルに登録 THEN `{"command": "redmine", "args": ["mcp"]}` で起動できる SHALL
-22. WHEN MCPサーバーが動作中 THEN Native AOTの高速起動（< 100ms）を維持する SHALL
+1. WHEN `redmine auth login` を実行 THEN APIキーがOSのキーリング（Windows 資格情報マネージャー、macOS キーチェーン、Linux の Secret Service）に保存される SHALL
+2. WHEN `--with-token` オプションを指定 THEN APIキーが標準入力から読み込まれる SHALL
+3. WHEN `--insecure-storage` オプションを指定 THEN APIキーが平文の `credentials.yml` に、本人だけが読み書きできる権限で保存される SHALL
+4. WHEN キーリングを利用できない THEN 平文の保存へ切り替えずにエラーになる SHALL
+5. WHEN 環境変数 `REDMINE_API_KEY` が設定されている THEN 保存されたAPIキーより優先され、保存はされない SHALL
+6. WHEN 設定を保存 THEN `config.yml` にAPIキーが書き込まれない SHALL
+7. WHEN `redmine auth status` を実行 THEN プロファイル、URL、APIキーの取得元（env / keyring / file）、接続確認の結果が表示される SHALL
+8. WHEN `redmine auth logout` を実行 THEN 保存されたAPIキーが削除される SHALL
+9. WHEN `--verbose` を指定 THEN ログにAPIキーが含まれない SHALL
+10. WHEN 複数のプロファイルを使用 THEN URLとプロファイル名の組ごとに異なるAPIキーを保存できる SHALL
+11. WHEN 環境変数 `REDMINE_URL` と `REDMINE_API_KEY` の両方が設定されている THEN 保存済みのプロファイルを使わずにそのURLへ接続する SHALL
+12. WHEN 接続先とオリジンが異なるURLへリクエストを送る THEN APIキーを付けない SHALL
+13. WHEN サーバーの応答や転送先URLにAPIキーが含まれる THEN エラーとログでは `[REDACTED]` に置き換える SHALL

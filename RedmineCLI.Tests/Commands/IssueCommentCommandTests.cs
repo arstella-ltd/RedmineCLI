@@ -47,8 +47,7 @@ public class IssueCommentCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync().Returns(profile);
         _redmineService.AddCommentAsync(issueId, message, Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
@@ -73,8 +72,7 @@ public class IssueCommentCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync().Returns(profile);
 
@@ -96,8 +94,7 @@ public class IssueCommentCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync().Returns(profile);
         _redmineService.AddCommentAsync(issueId, message, Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
@@ -182,8 +179,7 @@ public class IssueCommentCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync().Returns(profile);
 
@@ -212,8 +208,7 @@ public class IssueCommentCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync().Returns(profile);
 
@@ -251,8 +246,7 @@ public class IssueCommentCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync().Returns(profile);
 
@@ -314,8 +308,7 @@ public class IssueCommentCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync().Returns(profile);
 
@@ -349,8 +342,7 @@ public class IssueCommentCommandTests
         var profile = new Profile
         {
             Name = "Test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync().Returns(profile);
 
@@ -377,8 +369,7 @@ public class IssueCommentCommandTests
         var profile = new Profile
         {
             Name = "Test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync().Returns(profile);
 
@@ -400,8 +391,7 @@ public class IssueCommentCommandTests
         var profile = new Profile
         {
             Name = "Test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync().Returns(profile);
 

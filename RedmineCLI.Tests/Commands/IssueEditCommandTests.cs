@@ -75,8 +75,7 @@ public class IssueEditCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync()
             .Returns(Task.FromResult<Profile?>(profile));
@@ -166,8 +165,7 @@ public class IssueEditCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync()
             .Returns(Task.FromResult<Profile?>(profile));
@@ -233,8 +231,7 @@ public class IssueEditCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync()
             .Returns(Task.FromResult<Profile?>(profile));
@@ -294,8 +291,7 @@ public class IssueEditCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync()
             .Returns(Task.FromResult<Profile?>(profile));
@@ -327,7 +323,7 @@ public class IssueEditCommandTests
             new IssueStatus { Id = 1, Name = "New" },
             new IssueStatus { Id = 5, Name = "Closed" }
         };
-        var profile = new Profile { Url = "https://redmine.example.com", ApiKey = "test-key" };
+        var profile = new Profile { Url = "https://redmine.example.com" };
         var updatedIssue = new Issue
         {
             Id = issueId,
@@ -374,7 +370,7 @@ public class IssueEditCommandTests
     {
         // Arrange
         var issueId = 999;
-        var profile = new Profile { Url = "https://redmine.example.com", ApiKey = "test-key" };
+        var profile = new Profile { Url = "https://redmine.example.com" };
         _configService.GetActiveProfileAsync().Returns(Task.FromResult<Profile?>(profile));
 
         // Act
@@ -425,8 +421,7 @@ public class IssueEditCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync()
             .Returns(Task.FromResult<Profile?>(profile));
@@ -496,8 +491,7 @@ public class IssueEditCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync()
             .Returns(Task.FromResult<Profile?>(profile));
@@ -575,8 +569,7 @@ public class IssueEditCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync()
             .Returns(Task.FromResult<Profile?>(profile));
@@ -754,8 +747,7 @@ public class IssueEditCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync()
             .Returns(Task.FromResult<Profile?>(profile));
@@ -820,8 +812,7 @@ public class IssueEditCommandTests
             var profile = new Profile
             {
                 Name = "test",
-                Url = "https://redmine.example.com",
-                ApiKey = "test-key"
+                Url = "https://redmine.example.com"
             };
             _configService.GetActiveProfileAsync()
                 .Returns(Task.FromResult<Profile?>(profile));
@@ -893,8 +884,7 @@ public class IssueEditCommandTests
             var profile = new Profile
             {
                 Name = "test",
-                Url = "https://redmine.example.com",
-                ApiKey = "test-key"
+                Url = "https://redmine.example.com"
             };
             _configService.GetActiveProfileAsync()
                 .Returns(Task.FromResult<Profile?>(profile));
@@ -966,8 +956,7 @@ public class IssueEditCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync()
             .Returns(Task.FromResult<Profile?>(profile));
@@ -1047,8 +1036,7 @@ public class IssueEditCommandTests
         var profile = new Profile
         {
             Name = "test",
-            Url = "https://redmine.example.com",
-            ApiKey = "test-key"
+            Url = "https://redmine.example.com"
         };
         _configService.GetActiveProfileAsync()
             .Returns(Task.FromResult<Profile?>(profile));

@@ -1,8 +1,8 @@
 using System.IO.Abstractions;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
+using RedmineCLI.Credentials;
 using RedmineCLI.Exceptions;
 using RedmineCLI.Models;
 
@@ -10,7 +10,7 @@ using VYaml.Serialization;
 
 namespace RedmineCLI.Services;
 
-public class ConfigService : IConfigService
+public partial class ConfigService : IConfigService
 {
     private readonly IFileSystem _fileSystem;
     private readonly string _configPath;
@@ -22,7 +22,7 @@ public class ConfigService : IConfigService
     public ConfigService(IFileSystem fileSystem)
     {
         _fileSystem = fileSystem;
-        _configPath = GetConfigPath();
+        _configPath = ConfigPaths.ConfigFile;
     }
 
     public async Task<Config> LoadConfigAsync()
@@ -42,24 +42,20 @@ public class ConfigService : IConfigService
 
         try
         {
-            var yaml = await _fileSystem.File.ReadAllTextAsync(_configPath);
-            var yamlBytes = System.Text.Encoding.UTF8.GetBytes(yaml);
-            var config = YamlSerializer.Deserialize<Config>(yamlBytes);
+            var yaml = Encoding.UTF8.GetBytes(UpgradeLegacyKeys(await _fileSystem.File.ReadAllTextAsync(_configPath)));
+            var config = YamlSerializer.Deserialize<ConfigFile>(yaml)
+                .ToConfig(YamlSerializer.Deserialize<LegacyConfigFile>(yaml).Preferences);
 
-            // Decrypt API keys after loading
-            foreach (var profile in config.Profiles.Values)
+            foreach (var (name, profile) in config.Profiles)
             {
-                if (!string.IsNullOrEmpty(profile.ApiKey))
-                {
-                    profile.ApiKey = DecryptApiKey(profile.ApiKey);
-                }
+                profile.Name = name;
             }
 
             return config;
         }
         catch (Exception ex)
         {
-            throw new ValidationException($"設定ファイルの読み込みに失敗しました: {ex.Message}", ex);
+            throw new ValidationException($"Failed to load configuration file: {ex.Message}", ex);
         }
     }
 
@@ -73,48 +69,44 @@ public class ConfigService : IConfigService
                 _fileSystem.Directory.CreateDirectory(directory);
             }
 
-            // Create a copy to avoid modifying the original
-            var configToSave = new Config
-            {
-                CurrentProfile = config.CurrentProfile,
-                Profiles = new Dictionary<string, Profile>(),
-                Preferences = config.Preferences
-            };
-
-            // Encrypt API keys before saving
-            foreach (var kvp in config.Profiles)
-            {
-                var profile = kvp.Value;
-                var profileToSave = new Profile
-                {
-                    Name = profile.Name,
-                    Url = profile.Url,
-                    ApiKey = string.IsNullOrEmpty(profile.ApiKey) ? string.Empty : EncryptApiKey(profile.ApiKey),
-                    DefaultProject = profile.DefaultProject,
-                    Preferences = profile.Preferences
-                };
-                configToSave.Profiles[kvp.Key] = profileToSave;
-            }
-
-            var yaml = YamlSerializer.SerializeToString(configToSave);
+            var yaml = YamlSerializer.SerializeToString(ConfigFile.From(config));
             await _fileSystem.File.WriteAllTextAsync(_configPath, yaml);
         }
         catch (Exception ex)
         {
-            throw new ValidationException($"設定ファイルの保存に失敗しました: {ex.Message}", ex);
+            throw new ValidationException($"Failed to save configuration file: {ex.Message}", ex);
         }
     }
 
     public async Task<Profile?> GetActiveProfileAsync()
     {
-        var config = await LoadConfigAsync();
-        if (string.IsNullOrEmpty(config.CurrentProfile))
+        var saved = GetSavedProfile(await LoadConfigAsync());
+
+        var url = Environment.GetEnvironmentVariable(CredentialService.UrlEnvironmentVariable);
+        if (string.IsNullOrWhiteSpace(url) ||
+            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(CredentialService.EnvironmentVariable)))
         {
-            return null;
+            return saved;
         }
 
-        return config.Profiles.TryGetValue(config.CurrentProfile, out var profile) ? profile : null;
+        if (!RedmineUrl.TryNormalize(url, out var environmentUrl, out var error))
+        {
+            throw new ValidationException($"{CredentialService.UrlEnvironmentVariable} is invalid: {error}");
+        }
+
+        // 環境変数のキーは環境変数の URL にだけ送る。別サーバーのユーザー名や既定のプロジェクトは引き継がない。
+        return saved != null && RedmineUrl.TryNormalize(saved.Url, out var savedUrl, out _) && savedUrl == environmentUrl
+            ? saved
+            : new Profile
+            {
+                Name = "(environment)",
+                Url = environmentUrl,
+                TimeFormat = saved?.TimeFormat ?? TimeFormat.Relative,
+                OutputFormat = saved?.OutputFormat ?? "table"
+            };
     }
+
+    private static Profile? GetSavedProfile(Config config) => config.Profiles.GetValueOrDefault(config.CurrentProfile);
 
     public async Task SwitchProfileAsync(string profileName)
     {
@@ -122,7 +114,7 @@ public class ConfigService : IConfigService
 
         if (!config.Profiles.ContainsKey(profileName))
         {
-            throw new ValidationException($"プロファイル '{profileName}' が見つかりません");
+            throw new ValidationException($"Profile '{profileName}' not found");
         }
 
         config.CurrentProfile = profileName ?? string.Empty;
@@ -133,14 +125,14 @@ public class ConfigService : IConfigService
     {
         if (string.IsNullOrEmpty(profile.Name))
         {
-            throw new ValidationException("プロファイル名は必須です");
+            throw new ValidationException("Profile name is required");
         }
 
         var config = await LoadConfigAsync();
 
         if (config.Profiles.ContainsKey(profile.Name))
         {
-            throw new ValidationException($"プロファイル '{profile.Name}' は既に存在します");
+            throw new ValidationException($"Profile '{profile.Name}' already exists");
         }
 
         config.Profiles[profile.Name] = profile;
@@ -160,7 +152,7 @@ public class ConfigService : IConfigService
 
         if (!config.Profiles.ContainsKey(profileName))
         {
-            throw new ValidationException($"プロファイル '{profileName}' が見つかりません");
+            throw new ValidationException($"Profile '{profileName}' not found");
         }
 
         config.Profiles.Remove(profileName);
@@ -177,11 +169,11 @@ public class ConfigService : IConfigService
     public async Task UpdatePreferencesAsync(string key, string value)
     {
         var config = await LoadConfigAsync();
-        var activeProfile = await GetActiveProfileAsync();
+        var activeProfile = GetSavedProfile(config);
 
         if (activeProfile == null)
         {
-            throw new ValidationException("アクティブなプロファイルが設定されていません");
+            throw new ValidationException("No active profile is configured");
         }
 
         activeProfile.Preferences ??= new Preferences();
@@ -208,54 +200,35 @@ public class ConfigService : IConfigService
                 throw new ValidationException($"Unknown preference key: {key}");
         }
 
-        config.Profiles[config.CurrentProfile!] = activeProfile;
         await SaveConfigAsync(config);
     }
 
-    private string GetConfigPath()
-    {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            return _fileSystem.Path.Combine(appData, "redmine", "config.yml");
-        }
-        else
-        {
-            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            return _fileSystem.Path.Combine(home, ".config", "redmine", "config.yml");
-        }
-    }
+    /// <summary>
+    /// 0.9 系までの config.yml (camelCase) のキーを現在の snake_case に置き換える。
+    /// 旧形式の apiKey は読み込まず、次の保存時に取り除かれる。
+    /// </summary>
+    private static string UpgradeLegacyKeys(string yaml) =>
+        LegacyMarkerRegex().IsMatch(yaml)
+            ? LegacyKeyRegex().Replace(yaml, match => LegacyKeys[match.Value])
+            : yaml;
 
-    private string EncryptApiKey(string apiKey)
+    private static readonly Dictionary<string, string> LegacyKeys = new()
     {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            // Use DPAPI on Windows
-            var userData = Encoding.UTF8.GetBytes(apiKey);
-            var encryptedData = ProtectedData.Protect(userData, null, DataProtectionScope.CurrentUser);
-            return Convert.ToBase64String(encryptedData);
-        }
-        else
-        {
-            // Simple base64 encoding for non-Windows platforms
-            // In production, consider using a more secure method
-            return Convert.ToBase64String(Encoding.UTF8.GetBytes(apiKey));
-        }
-    }
+        ["currentProfile"] = "current_profile",
+        ["defaultProject"] = "default_project",
+        ["userName"] = "user_name",
+        ["TimeFormat"] = "time_format",
+        ["outputFormat"] = "output_format",
+        ["defaultFormat"] = "default_format",
+        ["pageSize"] = "page_size",
+        ["useColors"] = "use_colors",
+        ["dateFormat"] = "date_format",
+        ["timeFormat"] = "time_format"
+    };
 
-    private string DecryptApiKey(string encryptedApiKey)
-    {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            // Use DPAPI on Windows
-            var encryptedData = Convert.FromBase64String(encryptedApiKey);
-            var decryptedData = ProtectedData.Unprotect(encryptedData, null, DataProtectionScope.CurrentUser);
-            return Encoding.UTF8.GetString(decryptedData);
-        }
-        else
-        {
-            // Simple base64 decoding for non-Windows platforms
-            return Encoding.UTF8.GetString(Convert.FromBase64String(encryptedApiKey));
-        }
-    }
+    [GeneratedRegex(@"^currentProfile:", RegexOptions.Multiline)]
+    private static partial Regex LegacyMarkerRegex();
+
+    [GeneratedRegex(@"(?<=^ *)(currentProfile|defaultProject|userName|TimeFormat|outputFormat|defaultFormat|pageSize|useColors|dateFormat|timeFormat)(?=:)", RegexOptions.Multiline)]
+    private static partial Regex LegacyKeyRegex();
 }

@@ -760,6 +760,7 @@
   - _要求: 15_
 
 - [ ] 19. auth loginコマンドの拡張（TDD）
+  - **中止（2026-12-30）**: ユーザー名とパスワードの保存を廃止し、APIキーのキーリング保存に置き換えた
   - **Red**: 拡張された認証のテストを作成
     - Login_Should_SaveToKeychain_When_SavePasswordOption
     - Login_Should_PromptForMethod_When_Interactive
@@ -777,6 +778,7 @@
   - _要求: 15_
 
 - [ ] 20. auth statusコマンドの拡張（TDD）
+  - **中止（2026-12-30）**: ユーザー名とパスワードの保存を廃止し、APIキーのキーリング保存に置き換えた
   - **Red**: ステータス表示のテストを作成
     - Status_Should_ShowKeychainState_When_PasswordStored
     - Status_Should_ShowAuthMethod_When_Connected
@@ -792,6 +794,7 @@
   - _要求: 15_
 
 - [ ] 21. 拡張機能での認証情報取得実装（TDD）
+  - **中止（2026-12-30）**: ユーザー名とパスワードの保存を廃止し、APIキーのキーリング保存に置き換えた
   - **Red**: 拡張機能の認証テストを作成
     - Extension_Should_GetCredentialFromKeychain_When_NoApiKey
     - Extension_Should_UseApiKey_When_EnvironmentVariable
@@ -807,6 +810,7 @@
   - _要求: 10, 15_
 
 - [ ] 22. MCPサーバー機能の実装（TDD）
+  - **中止（2026-12-30）**: MCPサーバー機能を削除した
   - **Red（〜1時間）**: MCPサーバーのテストを先に作成
     - JSON-RPC メッセージパースのテスト
       - ParseRequest_Should_ParseValidJsonRpc_When_ValidMessage
@@ -842,6 +846,7 @@
   - _要求: 16_
 
 - [ ] 23. MCP統合テストとドキュメント作成
+  - **中止（2026-12-30）**: MCPサーバー機能を削除した
   - **統合テスト（〜1.5時間）**
     - Claude Code連携テスト
     - 実際のJSON-RPCメッセージでの動作確認
@@ -865,3 +870,8 @@
 - テスト16件を作成して全て成功
 - auth loginコマンドに--save-passwordオプションを追加
 - Native AOTビルド成功（18MB - 後で最適化予定）
+
+### .NET 10への移行と認証の作り直し（2026-12-30）
+- .NET 10へ移行し、Board拡張、MCPサーバー、`--save-password` を削除
+- タスク18で作成した `RedmineCLI.Common` のICredentialStoreと各実装を削除し、`RedmineCLI/Credentials/` に作り直し
+- 平文への自動フォールバックを廃止し、`--insecure-storage` を指定した場合だけ `credentials.yml` に保存

@@ -23,7 +23,7 @@ public class IssueTests
         var assigneeName = "John Doe";
         var createdOn = DateTime.UtcNow.AddDays(-1);
         var updatedOn = DateTime.UtcNow;
-        var dueDate = DateTime.UtcNow.AddDays(7);
+        var dueDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(7));
 
         // Act
         var issue = new Issue
@@ -136,7 +136,7 @@ public class IssueTests
     public void DueDate_Should_AcceptValidDate_When_Set()
     {
         // Arrange
-        var expectedDate = new DateTime(2024, 12, 31);
+        var expectedDate = new DateOnly(2024, 12, 31);
 
         // Act
         var issue = new Issue

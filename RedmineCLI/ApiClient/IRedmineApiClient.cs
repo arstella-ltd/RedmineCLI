@@ -22,7 +22,7 @@ public interface IRedmineApiClient
 
     Task<Issue> CreateIssueAsync(Issue issue, CancellationToken cancellationToken = default);
 
-    Task<Issue> UpdateIssueAsync(int id, Issue issue, CancellationToken cancellationToken = default);
+    Task<Issue> UpdateIssueAsync(int id, Issue issue, CancellationToken cancellationToken = default, string? notes = null);
 
     Task AddCommentAsync(int issueId, string comment, CancellationToken cancellationToken = default);
 
@@ -34,9 +34,10 @@ public interface IRedmineApiClient
 
     Task<List<Priority>> GetPrioritiesAsync(CancellationToken cancellationToken = default);
 
-    Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default);
+    Task<List<Tracker>> GetTrackersAsync(CancellationToken cancellationToken = default);
 
-    Task<bool> TestConnectionAsync(string url, string apiKey, CancellationToken cancellationToken = default);
+    /// <summary>保存前の接続先と API キーで現在のユーザーを取得する</summary>
+    Task<User> GetCurrentUserAsync(string url, string apiKey, CancellationToken cancellationToken = default);
 
     Task<Attachment> GetAttachmentAsync(int id, CancellationToken cancellationToken = default);
 

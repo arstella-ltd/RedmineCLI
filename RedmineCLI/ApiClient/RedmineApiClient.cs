@@ -7,9 +7,11 @@ using System.Text.Json.Serialization.Metadata;
 
 using Microsoft.Extensions.Logging;
 
+using RedmineCLI.Credentials;
 using RedmineCLI.Exceptions;
 using RedmineCLI.Models;
 using RedmineCLI.Services;
+using RedmineCLI.Utils;
 
 namespace RedmineCLI.ApiClient;
 
@@ -18,25 +20,19 @@ public class RedmineApiClient : IRedmineApiClient
     private readonly HttpClient _httpClient;
     private readonly IConfigService _configService;
     private readonly ILogger<RedmineApiClient> _logger;
-    private readonly JsonSerializerOptions _jsonOptions;
+    private readonly ICredentialService _credentialService;
+    private RedmineConnection? _connection;
 
     public RedmineApiClient(
         HttpClient httpClient,
         IConfigService configService,
+        ICredentialService credentialService,
         ILogger<RedmineApiClient> logger)
     {
         _httpClient = httpClient;
         _configService = configService;
+        _credentialService = credentialService;
         _logger = logger;
-        _jsonOptions = new JsonSerializerOptions(RedmineJsonContext.Default.Options);
-    }
-
-    public HttpClient GetHttpClient() => _httpClient;
-
-    public string? GetApiKey()
-    {
-        var profile = _configService.GetActiveProfileAsync().GetAwaiter().GetResult();
-        return profile?.ApiKey;
     }
 
     public async Task<IssuesResponse> GetIssuesAsync(
@@ -56,14 +52,14 @@ public class RedmineApiClient : IRedmineApiClient
             ["offset"] = offset?.ToString()
         });
 
-        var path = $"/issues.json{queryString}";
+        var path = $"issues.json{queryString}";
         return await GetAsync(path, RedmineJsonContext.Default.IssuesResponse, "issues", cancellationToken)
                ?? new IssuesResponse();
     }
 
     public async Task<Issue> GetIssueAsync(int id, CancellationToken cancellationToken = default)
     {
-        var path = $"/issues/{id}.json?include=attachments";
+        var path = $"issues/{id}.json?include=attachments";
         var issueResponse = await GetAsync(path, RedmineJsonContext.Default.IssueResponse, $"get issue {id}", cancellationToken);
 
         return issueResponse?.Issue ?? throw new RedmineApiException(
@@ -74,8 +70,8 @@ public class RedmineApiClient : IRedmineApiClient
     public async Task<Issue> GetIssueAsync(int id, bool includeJournals, CancellationToken cancellationToken = default)
     {
         var path = includeJournals
-            ? $"/issues/{id}.json?include=journals,attachments"
-            : $"/issues/{id}.json?include=attachments";
+            ? $"issues/{id}.json?include=journals,attachments"
+            : $"issues/{id}.json?include=attachments";
 
         var issueResponse = await GetAsync(path, RedmineJsonContext.Default.IssueResponse, $"get issue {id}", cancellationToken);
 
@@ -86,7 +82,7 @@ public class RedmineApiClient : IRedmineApiClient
 
     public async Task<Issue> CreateIssueAsync(Issue issue, CancellationToken cancellationToken = default)
     {
-        var path = "/issues.json";
+        var path = "issues.json";
 
         // Convert Issue to IssueCreateData for proper API format
         var createData = new IssueCreateData
@@ -96,7 +92,9 @@ public class RedmineApiClient : IRedmineApiClient
             ProjectId = issue.Project?.Id,
             AssignedToId = issue.AssignedTo?.Id,
             PriorityId = issue.Priority?.Id,
-            StatusId = issue.Status?.Id
+            StatusId = issue.Status?.Id,
+            TrackerId = issue.Tracker?.Id,
+            FixedVersionId = issue.FixedVersion?.Id
         };
 
         var requestBody = new IssueCreateRequest { Issue = createData };
@@ -107,12 +105,16 @@ public class RedmineApiClient : IRedmineApiClient
             "Failed to create issue");
     }
 
-    public async Task<Issue> UpdateIssueAsync(int id, Issue issue, CancellationToken cancellationToken = default)
+    public async Task<Issue> UpdateIssueAsync(int id, Issue issue, CancellationToken cancellationToken = default, string? notes = null)
     {
-        var path = $"/issues/{id}.json";
+        var path = $"issues/{id}.json";
 
         // Convert Issue to IssueUpdateData for partial updates
-        var updateData = new IssueUpdateData();
+        var updateData = new IssueUpdateData
+        {
+            FixedVersionId = issue.FixedVersion?.Id,
+            Notes = notes
+        };
 
         // Only set fields that are not null in the input Issue
         if (issue.Subject != null)
@@ -193,7 +195,8 @@ public class RedmineApiClient : IRedmineApiClient
             var jsonString = System.Text.Encoding.UTF8.GetString(stream.ToArray());
             var content = new StringContent(jsonString, System.Text.Encoding.UTF8, "application/json");
 
-            var response = await _httpClient.PutAsync(path, content, cancellationToken);
+            var connection = await ConnectAsync();
+            using var response = await connection.SendAsync(HttpMethod.Put, path, content, RedirectPolicy.Reject, cancellationToken);
             await EnsureSuccessStatusCodeAsync(response);
 
             // Redmine might return empty response for successful updates
@@ -223,7 +226,7 @@ public class RedmineApiClient : IRedmineApiClient
 
     public async Task AddCommentAsync(int issueId, string comment, CancellationToken cancellationToken = default)
     {
-        var path = $"/issues/{issueId}.json";
+        var path = $"issues/{issueId}.json";
         var requestBody = new CommentRequest
         {
             Issue = new CommentData { Notes = comment }
@@ -234,9 +237,17 @@ public class RedmineApiClient : IRedmineApiClient
 
     public async Task<List<Project>> GetProjectsAsync(CancellationToken cancellationToken = default)
     {
-        var path = "/projects.json";
-        var projectsResponse = await GetAsync(path, RedmineJsonContext.Default.ProjectsResponse, "projects", cancellationToken);
-        return projectsResponse?.Projects ?? new List<Project>();
+        var projects = new List<Project>();
+        ProjectsResponse? page;
+        do
+        {
+            // 100 は Redmine が 1 回に返す件数の上限。サーバーの上限がこれより小さい場合に備え、受け取った件数だけ進める。
+            page = await GetAsync($"projects.json?limit=100&offset={projects.Count}", RedmineJsonContext.Default.ProjectsResponse, "projects", cancellationToken);
+            projects.AddRange(page?.Projects ?? []);
+        }
+        while (page is { Projects.Count: > 0 } && projects.Count < page.TotalCount);
+
+        return projects;
     }
 
     public async Task<List<User>> GetUsersAsync(int? limit = null, CancellationToken cancellationToken = default)
@@ -252,86 +263,30 @@ public class RedmineApiClient : IRedmineApiClient
         }
 
         var queryString = BuildQueryString(queryParams);
-        var path = $"/users.json{queryString}";
+        var path = $"users.json{queryString}";
         var usersResponse = await GetAsync(path, RedmineJsonContext.Default.UsersResponse, "users", cancellationToken);
         return usersResponse?.Users ?? new List<User>();
     }
 
     public async Task<List<IssueStatus>> GetIssueStatusesAsync(CancellationToken cancellationToken = default)
     {
-        var path = "/issue_statuses.json";
+        var path = "issue_statuses.json";
         var statusesResponse = await GetAsync(path, RedmineJsonContext.Default.IssueStatusesResponse, "issue statuses", cancellationToken);
         return statusesResponse?.IssueStatuses ?? new List<IssueStatus>();
     }
 
     public async Task<List<Priority>> GetPrioritiesAsync(CancellationToken cancellationToken = default)
     {
-        var path = "/enumerations/issue_priorities.json";
+        var path = "enumerations/issue_priorities.json";
         var prioritiesResponse = await GetAsync(path, RedmineJsonContext.Default.PrioritiesResponse, "issue priorities", cancellationToken);
         return prioritiesResponse?.Priorities ?? new List<Priority>();
     }
 
     public async Task<List<TargetVersion>> GetVersionsAsync(string projectId, CancellationToken cancellationToken = default)
     {
-        var path = $"/projects/{Uri.EscapeDataString(projectId)}/versions.json";
+        var path = $"projects/{Uri.EscapeDataString(projectId)}/versions.json";
         var versionsResponse = await GetAsync(path, RedmineJsonContext.Default.VersionsResponse, "versions", cancellationToken);
         return versionsResponse?.Versions ?? new List<TargetVersion>();
-    }
-
-    public async Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            await EnsureAuthenticatedAsync();
-
-            var path = "/users/current.json";
-            _logger.LogDebug("Testing connection: {Path}", path);
-
-            var response = await _httpClient.GetAsync(path, cancellationToken);
-            _logger.LogDebug("Response status: {StatusCode}", response.StatusCode);
-
-            if (!response.IsSuccessStatusCode)
-            {
-                var content = await response.Content.ReadAsStringAsync(cancellationToken);
-                _logger.LogDebug("Response content: {Content}", content);
-            }
-
-            return response.IsSuccessStatusCode;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Connection test failed");
-            return false;
-        }
-    }
-
-    public async Task<bool> TestConnectionAsync(string url, string apiKey, CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            // Create a temporary HttpClient for testing
-            using var httpClient = new HttpClient();
-            httpClient.DefaultRequestHeaders.Add("X-Redmine-API-Key", apiKey);
-
-            var testUrl = new Uri(new Uri(url), "/users/current.json").ToString();
-            _logger.LogDebug("Testing connection to {Url}", testUrl);
-
-            var response = await httpClient.GetAsync(testUrl, cancellationToken);
-            _logger.LogDebug("Response status: {StatusCode}", response.StatusCode);
-
-            if (!response.IsSuccessStatusCode)
-            {
-                var content = await response.Content.ReadAsStringAsync(cancellationToken);
-                _logger.LogDebug("Response content: {Content}", content);
-            }
-
-            return response.IsSuccessStatusCode;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Connection test failed for URL: {Url}", url);
-            return false;
-        }
     }
 
     public async Task<List<Issue>> GetIssuesAsync(IssueFilter filter, CancellationToken cancellationToken = default)
@@ -346,20 +301,45 @@ public class RedmineApiClient : IRedmineApiClient
             ["fixed_version_id"] = filter.FixedVersionId,
             ["limit"] = filter.Limit?.ToString(),
             ["offset"] = filter.Offset?.ToString(),
-            ["sort"] = filter.Sort,
-            ["include"] = "attachments,relations"
+            ["sort"] = filter.Sort
         });
 
-        var path = $"/issues.json{queryString}";
+        var path = $"issues.json{queryString}";
         var response = await GetAsync(path, RedmineJsonContext.Default.IssuesResponse, "issues", cancellationToken);
         return response?.Issues ?? new List<Issue>();
     }
 
     public async Task<User> GetCurrentUserAsync(CancellationToken cancellationToken = default)
     {
-        var path = "/users/current.json";
+        var path = "users/current.json";
         var response = await GetAsync(path, RedmineJsonContext.Default.UserResponse, "current user", cancellationToken);
         return response?.User ?? throw new InvalidOperationException("Failed to get current user");
+    }
+
+    public async Task<User> GetCurrentUserAsync(string url, string apiKey, CancellationToken cancellationToken = default)
+    {
+        using var httpClient = new HttpClient(RedmineConnection.CreateHandler());
+        var connection = new RedmineConnection(httpClient, url, apiKey);
+
+        using var response = await connection.SendAsync(HttpMethod.Get, "users/current.json", null, RedirectPolicy.Reject, cancellationToken);
+        await EnsureSuccessStatusCodeAsync(response);
+
+        try
+        {
+            var json = await response.Content.ReadAsStringAsync(cancellationToken);
+            return JsonSerializer.Deserialize(json, RedmineJsonContext.Default.UserResponse)?.User
+                   ?? throw new InvalidOperationException("The server did not return the current user.");
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException("The server did not return a Redmine API response. Please check the URL.", ex);
+        }
+    }
+
+    public async Task<List<Tracker>> GetTrackersAsync(CancellationToken cancellationToken = default)
+    {
+        var response = await GetAsync("trackers.json", RedmineJsonContext.Default.TrackersResponse, "trackers", cancellationToken);
+        return response?.Trackers ?? new List<Tracker>();
     }
 
     public async Task<List<Issue>> SearchIssuesAsync(
@@ -413,7 +393,7 @@ public class RedmineApiClient : IRedmineApiClient
         }
 
         var queryString = BuildQueryString(queryParams);
-        var path = $"/search.json{queryString}";
+        var path = $"search.json{queryString}";
 
         var response = await GetAsync(path, RedmineJsonContext.Default.SearchResponse, "search", cancellationToken);
 
@@ -442,27 +422,23 @@ public class RedmineApiClient : IRedmineApiClient
         return issues;
     }
 
-    private async Task EnsureAuthenticatedAsync()
+    private async Task<RedmineConnection> ConnectAsync()
     {
+        // キーリングの参照は外部プロセスを起動しうるため、1 回だけ行う
+        if (_connection != null)
+            return _connection;
+
         var profile = await _configService.GetActiveProfileAsync();
-        if (profile == null)
+        if (profile == null || string.IsNullOrEmpty(profile.Url))
         {
             throw new InvalidOperationException("No active profile found. Please run 'redmine auth login' first.");
         }
 
-        if (string.IsNullOrEmpty(profile.ApiKey))
-        {
-            throw new InvalidOperationException("No API key found in active profile. Please run 'redmine auth login' first.");
-        }
+        var apiKey = _credentialService.Resolve(profile)
+            ?? throw new InvalidOperationException(
+                $"No API key found for profile '{profile.Name}'. Please run 'redmine auth login' or set {CredentialService.EnvironmentVariable}.");
 
-        // Remove existing header if present
-        _httpClient.DefaultRequestHeaders.Remove("X-Redmine-API-Key");
-        _httpClient.DefaultRequestHeaders.Add("X-Redmine-API-Key", profile.ApiKey);
-
-        if (_httpClient.BaseAddress == null && !string.IsNullOrEmpty(profile.Url))
-        {
-            _httpClient.BaseAddress = new Uri(profile.Url);
-        }
+        return _connection = new RedmineConnection(_httpClient, profile.Url, apiKey.Value);
     }
 
     private static async Task EnsureSuccessStatusCodeAsync(HttpResponseMessage response)
@@ -485,7 +461,9 @@ public class RedmineApiClient : IRedmineApiClient
             errorMessage = string.IsNullOrEmpty(content) ? reasonPhrase : content;
         }
 
-        throw new RedmineApiException(statusCode, $"{reasonPhrase}: {errorMessage}", content);
+        // サーバーが受け取った API キーを応答に含めても、メッセージに残さない
+        throw new RedmineApiException(
+            statusCode, SecretRedactor.Redact($"{reasonPhrase}: {errorMessage}"), SecretRedactor.Redact(content));
     }
 
     private static string BuildQueryString(Dictionary<string, string?> parameters)
@@ -500,12 +478,12 @@ public class RedmineApiClient : IRedmineApiClient
 
     private async Task<T?> GetAsync<T>(string path, JsonTypeInfo<T> typeInfo, string operationName, CancellationToken cancellationToken)
     {
-        await EnsureAuthenticatedAsync();
+        var connection = await ConnectAsync();
         _logger.LogDebug("Performing GET request for {Operation}: {Path}", operationName, path);
 
         try
         {
-            var response = await _httpClient.GetAsync(path, cancellationToken);
+            using var response = await connection.SendAsync(HttpMethod.Get, path, null, RedirectPolicy.SameOrigin, cancellationToken);
             await EnsureSuccessStatusCodeAsync(response);
 
             var jsonContent = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -520,7 +498,7 @@ public class RedmineApiClient : IRedmineApiClient
 
     private async Task<TResponse?> PostAsync<TRequest, TResponse>(string path, TRequest requestBody, JsonTypeInfo<TRequest> requestTypeInfo, JsonTypeInfo<TResponse> responseTypeInfo, string operationName, CancellationToken cancellationToken)
     {
-        await EnsureAuthenticatedAsync();
+        var connection = await ConnectAsync();
         _logger.LogDebug("Performing POST request for {Operation}: {Path}", operationName, path);
 
         try
@@ -528,7 +506,7 @@ public class RedmineApiClient : IRedmineApiClient
             var json = JsonSerializer.Serialize(requestBody, requestTypeInfo);
             var content = new StringContent(json, Encoding.UTF8, "application/json");
 
-            var response = await _httpClient.PostAsync(path, content, cancellationToken);
+            using var response = await connection.SendAsync(HttpMethod.Post, path, content, RedirectPolicy.Reject, cancellationToken);
             await EnsureSuccessStatusCodeAsync(response);
 
             var jsonContent = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -543,7 +521,7 @@ public class RedmineApiClient : IRedmineApiClient
 
     private async Task<TResponse?> PutAsync<TRequest, TResponse>(string path, TRequest requestBody, JsonTypeInfo<TRequest> requestTypeInfo, JsonTypeInfo<TResponse> responseTypeInfo, string operationName, CancellationToken cancellationToken)
     {
-        await EnsureAuthenticatedAsync();
+        var connection = await ConnectAsync();
         _logger.LogDebug("Performing PUT request for {Operation}: {Path}", operationName, path);
 
         try
@@ -551,7 +529,7 @@ public class RedmineApiClient : IRedmineApiClient
             var json = JsonSerializer.Serialize(requestBody, requestTypeInfo);
             var content = new StringContent(json, Encoding.UTF8, "application/json");
 
-            var response = await _httpClient.PutAsync(path, content, cancellationToken);
+            using var response = await connection.SendAsync(HttpMethod.Put, path, content, RedirectPolicy.Reject, cancellationToken);
             await EnsureSuccessStatusCodeAsync(response);
 
             var jsonContent = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -573,7 +551,7 @@ public class RedmineApiClient : IRedmineApiClient
 
     private async Task PutAsyncVoid<TRequest>(string path, TRequest requestBody, JsonTypeInfo<TRequest> requestTypeInfo, string operationName, CancellationToken cancellationToken)
     {
-        await EnsureAuthenticatedAsync();
+        var connection = await ConnectAsync();
         _logger.LogDebug("Performing PUT request for {Operation}: {Path}", operationName, path);
 
         try
@@ -581,7 +559,7 @@ public class RedmineApiClient : IRedmineApiClient
             var json = JsonSerializer.Serialize(requestBody, requestTypeInfo);
             var content = new StringContent(json, Encoding.UTF8, "application/json");
 
-            var response = await _httpClient.PutAsync(path, content, cancellationToken);
+            using var response = await connection.SendAsync(HttpMethod.Put, path, content, RedirectPolicy.Reject, cancellationToken);
             await EnsureSuccessStatusCodeAsync(response);
         }
         catch (HttpRequestException ex)
@@ -593,7 +571,7 @@ public class RedmineApiClient : IRedmineApiClient
 
     public async Task<Attachment> GetAttachmentAsync(int id, CancellationToken cancellationToken = default)
     {
-        var path = $"/attachments/{id}.json";
+        var path = $"attachments/{id}.json";
         var attachmentResponse = await GetAsync(path, RedmineJsonContext.Default.AttachmentResponse, $"get attachment {id}", cancellationToken);
 
         return attachmentResponse?.Attachment ?? throw new RedmineApiException(
@@ -603,25 +581,25 @@ public class RedmineApiClient : IRedmineApiClient
 
     public async Task<Stream> DownloadAttachmentAsync(int id, CancellationToken cancellationToken = default)
     {
-        var url = $"/attachments/download/{id}";
+        var url = $"attachments/download/{id}";
         return await DownloadAttachmentAsync(url, cancellationToken);
     }
 
     public async Task<Stream> DownloadAttachmentAsync(string contentUrl, CancellationToken cancellationToken = default)
     {
-        await EnsureAuthenticatedAsync();
+        var connection = await ConnectAsync();
         _logger.LogDebug("Downloading attachment from: {Url}", contentUrl);
 
         try
         {
-            // If it's a relative URL, prepend the base URL
-            if (!contentUrl.StartsWith("http"))
+            // 相対 URL は、サブパスを含む接続先 URL を基準に解決する
+            if (!contentUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                !contentUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             {
-                var profile = await _configService.GetActiveProfileAsync();
-                contentUrl = profile!.Url.TrimEnd('/') + "/" + contentUrl.TrimStart('/');
+                contentUrl = contentUrl.TrimStart('/');
             }
 
-            var response = await _httpClient.GetAsync(contentUrl, cancellationToken);
+            var response = await connection.SendAsync(HttpMethod.Get, contentUrl, null, RedirectPolicy.AnyOrigin, cancellationToken);
             await EnsureSuccessStatusCodeAsync(response);
 
             return await response.Content.ReadAsStreamAsync(cancellationToken);

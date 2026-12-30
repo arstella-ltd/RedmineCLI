@@ -20,7 +20,7 @@ public class ErrorMessageService : IErrorMessageService
             InvalidOperationException invOpEx when invOpEx.Message.Contains("API key") =>
                 ("API key is not configured", "Run 'redmine auth login' to authenticate"),
             InvalidOperationException invOpEx when invOpEx.Message.Contains("No active profile") =>
-                ("No active profile is configured", "Run 'redmine config set active_profile <profile-name>' to set a profile"),
+                ("No active profile is configured", "Run 'redmine config set current_profile <profile-name>' to set a profile"),
             ArgumentException argEx when argEx.Message.Contains("Project ID") =>
                 ("Invalid project ID specified", "Run 'redmine project list' to see available projects"),
             TaskCanceledException =>

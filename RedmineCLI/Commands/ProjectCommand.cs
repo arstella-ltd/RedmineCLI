@@ -6,6 +6,7 @@ using RedmineCLI.Exceptions;
 using RedmineCLI.Formatters;
 using RedmineCLI.Models;
 using RedmineCLI.Services;
+using RedmineCLI.Utils;
 
 using Spectre.Console;
 
@@ -106,13 +107,13 @@ public class ProjectCommand
         catch (RedmineApiException ex)
         {
             _logger.LogError(ex, "API error while listing projects");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error while listing projects");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
     }

@@ -6,6 +6,7 @@ using RedmineCLI.Exceptions;
 using RedmineCLI.Formatters;
 using RedmineCLI.Models;
 using RedmineCLI.Services;
+using RedmineCLI.Utils;
 
 using Spectre.Console;
 
@@ -113,17 +114,17 @@ public class UserCommand
 
             if (ex.StatusCode == 403)
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] You do not have permission to view users.");
+                ErrorConsole.Error("You do not have permission to view users.");
                 return 1;
             }
 
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error while listing users");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
     }

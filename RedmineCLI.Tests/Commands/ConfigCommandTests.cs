@@ -116,9 +116,59 @@ public class ConfigCommandTests
 
         exitCode.Should().Be(0);
         output.Should().Contain("Configuration Settings");
-        output.Should().Contain("time.format");
-        output.Should().Contain("defaultformat");
+        output.Should().ContainAll("time_format", "output_format", "page_size", "default_project", "current_profile");
         output.Should().Contain("Asia/Tokyo");
+    }
+
+    [Theory]
+    [InlineData("time_format", "UTC", "utc")]
+    [InlineData("time.format", "utc", "utc")]
+    [InlineData("output_format", "json", "json")]
+    [InlineData("defaultformat", "json", "json")]
+    [InlineData("page_size", "50", "50")]
+    [InlineData("pagesize", "50", "50")]
+    [InlineData("default_project", "main", "main")]
+    [InlineData("current_profile", "work", "work")]
+    [InlineData("editor", "[vim]", "[vim]")]
+    public async Task GetAsync_Should_ReturnValueThatWasSet(string key, string value, string expected)
+    {
+        var config = CreateDefaultConfig();
+        config.Profiles["work"] = new Profile { Name = "work" };
+        _configService.LoadConfigAsync().Returns(config);
+
+        var output = await _consoleFixture.ExecuteWithTestConsoleAsync(async console =>
+        {
+            (await _command.SetAsync(key, value, CancellationToken.None)).Should().Be(0);
+            var start = console.Output.Length;
+            (await _command.GetAsync(key, CancellationToken.None)).Should().Be(0);
+            return console.Output[start..];
+        });
+
+        output.Trim().Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("time_format", "local")]
+    [InlineData("output_format", "xml")]
+    [InlineData("page_size", "0")]
+    [InlineData("page_size", "101")]
+    [InlineData("current_profile", "missing")]
+    public async Task SetAsync_Should_NotSave_When_ValueIsInvalid(string key, string value)
+    {
+        _configService.LoadConfigAsync().Returns(CreateDefaultConfig());
+
+        var exitCode = await _consoleFixture.ExecuteWithTestConsoleAsync(_ => _command.SetAsync(key, value, CancellationToken.None));
+
+        exitCode.Should().Be(1);
+        await _configService.DidNotReceive().SaveConfigAsync(Arg.Any<Config>());
+    }
+
+    [Fact]
+    public async Task GetAsync_Should_Succeed_When_KnownKeyIsNotSet()
+    {
+        _configService.LoadConfigAsync().Returns(CreateDefaultConfig());
+
+        (await _consoleFixture.ExecuteWithTestConsoleAsync(_ => _command.GetAsync("default_project", CancellationToken.None))).Should().Be(0);
     }
 
     private static Config CreateDefaultConfig()

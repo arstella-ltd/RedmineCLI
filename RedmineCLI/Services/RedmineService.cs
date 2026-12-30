@@ -84,7 +84,8 @@ public class RedmineService : IRedmineService
         string subject,
         string? description = null,
         string? assigneeIdOrUsername = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IssueAdditionalFields? additionalFields = null)
     {
         _logger.LogDebug("Creating issue in project {Project}", projectIdOrIdentifier);
 
@@ -109,6 +110,7 @@ public class RedmineService : IRedmineService
             Project = new Project { Id = projectId },
             AssignedTo = assignedToId.HasValue ? new User { Id = assignedToId.Value } : null
         };
+        await ApplyAdditionalFieldsAsync(issue, additionalFields, projectId, cancellationToken);
 
         return await _apiClient.CreateIssueAsync(issue, cancellationToken);
     }
@@ -121,17 +123,16 @@ public class RedmineService : IRedmineService
         string? assigneeIdOrUsername = null,
         string? description = null,
         int? doneRatio = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IssueAdditionalFields? additionalFields = null)
     {
         _logger.LogDebug("Updating issue {IssueId}", id);
-
-        // 既存のチケットを取得（subjectが必須のため）
-        var existingIssue = await _apiClient.GetIssueAsync(id, cancellationToken);
 
         var updateData = new Issue
         {
             Id = id,
-            Subject = subject ?? existingIssue.Subject
+            // 指定がなければ null のままにして送らない。現在の件名を送ると、同時に行われた件名の変更を上書きする。
+            Subject = subject!
         };
 
         // 説明の更新
@@ -178,7 +179,51 @@ public class RedmineService : IRedmineService
             updateData.DoneRatio = doneRatio.Value;
         }
 
-        return await _apiClient.UpdateIssueAsync(id, updateData, cancellationToken);
+        // バージョン名はプロジェクトごとに異なるため、名前で指定された場合だけチケットのプロジェクトを調べる
+        var projectId = string.IsNullOrEmpty(additionalFields?.Version) || int.TryParse(additionalFields.Version, out _)
+            ? null
+            : (await _apiClient.GetIssueAsync(id, cancellationToken)).Project?.Id;
+        await ApplyAdditionalFieldsAsync(updateData, additionalFields, projectId, cancellationToken);
+
+        return await _apiClient.UpdateIssueAsync(id, updateData, cancellationToken, additionalFields?.Notes);
+    }
+
+    private async Task ApplyAdditionalFieldsAsync(
+        Issue issue,
+        IssueAdditionalFields? fields,
+        int? projectId,
+        CancellationToken cancellationToken)
+    {
+        if (await ResolvePriorityIdAsync(fields?.Priority, cancellationToken) is { } priorityId)
+        {
+            issue.Priority = new Priority { Id = priorityId };
+        }
+
+        if (!string.IsNullOrEmpty(fields?.Tracker))
+        {
+            issue.Tracker = int.TryParse(fields.Tracker, out var trackerId)
+                ? new Tracker { Id = trackerId }
+                : (await _apiClient.GetTrackersAsync(cancellationToken)).FirstOrDefault(t =>
+                      t.Name.Equals(fields.Tracker, StringComparison.OrdinalIgnoreCase))
+                  ?? throw new ValidationException($"Tracker '{fields.Tracker}' not found");
+        }
+
+        if (!string.IsNullOrEmpty(fields?.Version))
+        {
+            if (int.TryParse(fields.Version, out var versionId))
+            {
+                issue.FixedVersion = new TargetVersion { Id = versionId };
+            }
+            else
+            {
+                var versions = projectId.HasValue
+                    ? await GetCachedVersionsAsync(projectId.Value.ToString(CultureInfo.InvariantCulture), cancellationToken)
+                    : [];
+                issue.FixedVersion = versions.FirstOrDefault(v =>
+                    v.Name.Equals(fields.Version, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new ValidationException($"Target version '{fields.Version}' not found");
+            }
+        }
     }
 
     /// <inheritdoc/>
@@ -209,9 +254,16 @@ public class RedmineService : IRedmineService
             return currentUser.Id.ToString(CultureInfo.InvariantCulture);
         }
 
-        // それ以外はユーザー名として扱う（現状はそのまま返す）
-        // 将来的にはユーザー名からIDへの変換を実装
-        return assigneeIdOrUsername;
+        // ログイン名または氏名として検索する
+        var users = await _apiClient.GetUsersAsync(null, cancellationToken);
+        var user = users.FirstOrDefault(u =>
+            u.DisplayName.Equals(assigneeIdOrUsername, StringComparison.OrdinalIgnoreCase) ||
+            u.Login?.Equals(assigneeIdOrUsername, StringComparison.OrdinalIgnoreCase) == true ||
+            $"{u.FirstName} {u.LastName}".Equals(assigneeIdOrUsername, StringComparison.OrdinalIgnoreCase) ||
+            $"{u.LastName} {u.FirstName}".Equals(assigneeIdOrUsername, StringComparison.OrdinalIgnoreCase));
+
+        return user?.Id.ToString(CultureInfo.InvariantCulture)
+               ?? throw new ValidationException($"User '{assigneeIdOrUsername}' not found.");
     }
 
     /// <inheritdoc/>
@@ -364,15 +416,9 @@ public class RedmineService : IRedmineService
     }
 
     /// <inheritdoc/>
-    public async Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default)
+    public async Task<User> GetCurrentUserAsync(string url, string apiKey, CancellationToken cancellationToken = default)
     {
-        return await _apiClient.TestConnectionAsync(cancellationToken);
-    }
-
-    /// <inheritdoc/>
-    public async Task<bool> TestConnectionAsync(string url, string apiKey, CancellationToken cancellationToken = default)
-    {
-        return await _apiClient.TestConnectionAsync(url, apiKey, cancellationToken);
+        return await _apiClient.GetCurrentUserAsync(url, apiKey, cancellationToken);
     }
 
     /// <summary>

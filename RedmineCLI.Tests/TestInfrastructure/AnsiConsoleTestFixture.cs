@@ -1,3 +1,5 @@
+using RedmineCLI.Utils;
+
 using Spectre.Console;
 using Spectre.Console.Testing;
 
@@ -37,14 +39,17 @@ public class AnsiConsoleTestFixture : IDisposable
         {
             var testConsole = CreateTestConsole();
             var originalConsole = AnsiConsole.Console;
+            var originalErrorConsole = ErrorConsole.Console;
             try
             {
                 AnsiConsole.Console = testConsole;
+                ErrorConsole.Console = testConsole;
                 return action(testConsole);
             }
             finally
             {
                 AnsiConsole.Console = originalConsole;
+                ErrorConsole.Console = originalErrorConsole;
             }
         }
     }
@@ -60,14 +65,17 @@ public class AnsiConsoleTestFixture : IDisposable
 
         var testConsole = CreateTestConsole();
         var originalConsole = AnsiConsole.Console;
+        var originalErrorConsole = ErrorConsole.Console;
         try
         {
             AnsiConsole.Console = testConsole;
+            ErrorConsole.Console = testConsole;
             return await action(testConsole);
         }
         finally
         {
             AnsiConsole.Console = originalConsole;
+            ErrorConsole.Console = originalErrorConsole;
             semaphore.Release();
         }
     }

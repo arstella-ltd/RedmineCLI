@@ -7,6 +7,14 @@ using System.Threading.Tasks;
 
 using FluentAssertions;
 
+using Microsoft.Extensions.Logging.Abstractions;
+
+using NSubstitute;
+
+using RedmineCLI.ApiClient;
+using RedmineCLI.Credentials;
+using RedmineCLI.Models;
+using RedmineCLI.Services;
 using RedmineCLI.Utils;
 
 using Xunit;
@@ -23,14 +31,14 @@ public class SixelImageRendererTests
     public void RenderActualImage_ShouldReturnFalse_WhenResponseNotSuccessful()
     {
         var handler = new StubMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
-        using var client = new HttpClient(handler);
+        var client = CreateApiClient(handler);
 
         var originalOut = Console.Out;
         using var writer = new StringWriter();
         Console.SetOut(writer);
         try
         {
-            var result = SixelImageRenderer.RenderActualImage("https://example.com/missing.png", client, null, "missing.png");
+            var result = SixelImageRenderer.RenderActualImage(client, "https://example.com/missing.png", "missing.png");
             result.Should().BeFalse();
         }
         finally
@@ -51,14 +59,14 @@ public class SixelImageRendererTests
             return response;
         });
 
-        using var client = new HttpClient(handler);
+        var client = CreateApiClient(handler);
 
         var originalOut = Console.Out;
         using var writer = new StringWriter();
         Console.SetOut(writer);
         try
         {
-            var result = SixelImageRenderer.RenderActualImage("https://example.com/invalid.png", client, null, "invalid.png");
+            var result = SixelImageRenderer.RenderActualImage(client, "https://example.com/invalid.png", "invalid.png");
             result.Should().BeFalse();
         }
         finally
@@ -71,14 +79,14 @@ public class SixelImageRendererTests
     public void RenderActualImage_ShouldHandleHttpExceptions()
     {
         var handler = new StubMessageHandler(_ => throw new HttpRequestException("boom"));
-        using var client = new HttpClient(handler);
+        var client = CreateApiClient(handler);
 
         var originalOut = Console.Out;
         using var writer = new StringWriter();
         Console.SetOut(writer);
         try
         {
-            var result = SixelImageRenderer.RenderActualImage("https://example.com/boom.png", client, null, "boom.png");
+            var result = SixelImageRenderer.RenderActualImage(client, "https://example.com/boom.png", "boom.png");
             result.Should().BeFalse();
         }
         finally
@@ -141,6 +149,15 @@ public class SixelImageRendererTests
         tuple.width.Should().Be(1);
         tuple.height.Should().Be(1);
         tuple.pixelData.Should().HaveCount(3);
+    }
+
+    private static RedmineApiClient CreateApiClient(HttpMessageHandler handler)
+    {
+        var configService = Substitute.For<IConfigService>();
+        configService.GetActiveProfileAsync().Returns(new Profile { Name = "test", Url = "https://example.com" });
+        var credentialService = Substitute.For<ICredentialService>();
+        credentialService.Resolve(Arg.Any<Profile>()).Returns(new ResolvedApiKey("sixel-test-key", ApiKeySource.Env));
+        return new RedmineApiClient(new HttpClient(handler), configService, credentialService, NullLogger<RedmineApiClient>.Instance);
     }
 
     private sealed class StubMessageHandler : HttpMessageHandler

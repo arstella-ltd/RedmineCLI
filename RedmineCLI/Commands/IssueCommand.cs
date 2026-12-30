@@ -10,6 +10,7 @@ using RedmineCLI.Exceptions;
 using RedmineCLI.Formatters;
 using RedmineCLI.Models;
 using RedmineCLI.Services;
+using RedmineCLI.Utils;
 
 using Spectre.Console;
 
@@ -58,10 +59,11 @@ public class IssueCommand
         var projectOption = new Option<string?>("--project") { Description = "Filter by project (identifier or ID)" };
         projectOption.Aliases.Add("-p");
         var priorityOption = new Option<string?>("--priority") { Description = "Filter by priority (name or ID)" };
-        var limitOption = new Option<int?>("--limit") { Description = "Limit number of results (default: 30)" };
+        var limitOption = new Option<int?>("--limit") { Description = "Limit number of results (default: page_size setting, 30)" };
         limitOption.Aliases.Add("-L");
         var offsetOption = new Option<int?>("--offset") { Description = "Offset for pagination" };
-        var jsonOption = new Option<bool>("--json") { Description = "Output in JSON format" };
+        // 未指定 (null) の場合は output_format の設定に従う。--json=false で表形式に戻せる。
+        var jsonOption = new Option<bool?>("--json") { Description = "Output in JSON format (default: output_format setting)" };
         var webOption = new Option<bool>("--web") { Description = "Open in web browser" };
         webOption.Aliases.Add("-w");
         var absoluteTimeOption = new Option<bool>("--absolute-time") { Description = "Display absolute time instead of relative time" };
@@ -69,7 +71,8 @@ public class IssueCommand
         searchOption.Aliases.Add("-q");
         var sortOption = new Option<string?>("--sort") { Description = "Sort by field (e.g., updated_on:desc, priority:desc,id)" };
         var authorOption = new Option<string?>("--author") { Description = "Filter by author (username, ID, or @me)" };
-        var targetVersionOption = new Option<string?>("--target-version") { Description = "Filter by target version (name or ID, requires --project)" };
+        var targetVersionOption = new Option<string?>("--target-version") { Description = "Filter by target version (ID, or name with --project)" };
+        targetVersionOption.Aliases.Add("--version");
 
         listCommand.Add(assigneeOption);
         listCommand.Add(statusOption);
@@ -162,6 +165,7 @@ public class IssueCommand
         createProjectOption.Aliases.Add("-p");
         var createTitleOption = new Option<string?>("--title") { Description = "Issue title/subject" };
         createTitleOption.Aliases.Add("-t");
+        createTitleOption.Aliases.Add("--subject");
         var createDescriptionOption = new Option<string?>("--description") { Description = "Issue description" };
         createDescriptionOption.Aliases.Add("-d");
         var createAssigneeOption = new Option<string?>("--assignee") { Description = "Assignee (username, ID, or @me)" };
@@ -175,6 +179,15 @@ public class IssueCommand
         createCommand.Add(createAssigneeOption);
         createCommand.Add(createWebOption);
 
+        var createTrackerOption = new Option<string?>("--tracker") { Description = "Tracker (name or ID)" };
+        var createPriorityOption = new Option<string?>("--priority") { Description = "Priority (name or ID)" };
+        var createVersionOption = new Option<string?>("--version") { Description = "Target version (name or ID)" };
+        var createJsonOption = new Option<bool>("--json") { Description = "Output in JSON format" };
+        createCommand.Add(createTrackerOption);
+        createCommand.Add(createPriorityOption);
+        createCommand.Add(createVersionOption);
+        createCommand.Add(createJsonOption);
+
         createCommand.SetAction(async (parseResult) =>
         {
             var project = parseResult.GetValue(createProjectOption);
@@ -183,7 +196,13 @@ public class IssueCommand
             var assignee = parseResult.GetValue(createAssigneeOption);
             var web = parseResult.GetValue(createWebOption);
 
-            Environment.ExitCode = await issueCommand.CreateAsync(project, title, description, assignee, web, CancellationToken.None);
+            Environment.ExitCode = await issueCommand.CreateAsync(
+                project, title, description, assignee, web, CancellationToken.None,
+                new IssueAdditionalFields(
+                    Tracker: parseResult.GetValue(createTrackerOption),
+                    Priority: parseResult.GetValue(createPriorityOption),
+                    Version: parseResult.GetValue(createVersionOption)),
+                parseResult.GetValue(createJsonOption));
         });
 
         command.Add(createCommand);
@@ -194,9 +213,11 @@ public class IssueCommand
         editIdArgument.Description = "Issue ID";
         var editTitleOption = new Option<string?>("--title") { Description = "New title for the issue" };
         editTitleOption.Aliases.Add("-t");
+        editTitleOption.Aliases.Add("--subject");
         var editStatusOption = new Option<string?>("--status") { Description = "New status" };
         editStatusOption.Aliases.Add("-s");
-        var editAddAssigneeOption = new Option<string?>("--add-assignee") { Description = "New assignee (username, ID, or @me)" };
+        var editAddAssigneeOption = new Option<string?>("--add-assignee") { Description = "New assignee (username, ID, or @me; an empty string removes the assignee)" };
+        editAddAssigneeOption.Aliases.Add("--assignee");
         var editRemoveAssigneeOption = new Option<bool>("--remove-assignee") { Description = "Remove assignee" };
         var editDoneRatioOption = new Option<int?>("--done-ratio") { Description = "Progress percentage (0-100)" };
         var editBodyOption = new Option<string?>("--description") { Description = "New description text" };
@@ -216,6 +237,15 @@ public class IssueCommand
         editCommand.Add(editBodyFileOption);
         editCommand.Add(editWebOption);
 
+        var editPriorityOption = new Option<string?>("--priority") { Description = "New priority (name or ID)" };
+        var editVersionOption = new Option<string?>("--version") { Description = "New target version (name or ID)" };
+        var editNotesOption = new Option<string?>("--notes") { Description = "Add a comment with the update" };
+        var editJsonOption = new Option<bool>("--json") { Description = "Output in JSON format" };
+        editCommand.Add(editPriorityOption);
+        editCommand.Add(editVersionOption);
+        editCommand.Add(editNotesOption);
+        editCommand.Add(editJsonOption);
+
         editCommand.SetAction(async (parseResult) =>
         {
             var id = parseResult.GetValue(editIdArgument);
@@ -231,19 +261,25 @@ public class IssueCommand
             // Validate that both assignee options are not set
             if (!string.IsNullOrEmpty(addAssignee) && removeAssignee)
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] Cannot use both --add-assignee and --remove-assignee at the same time");
+                ErrorConsole.Error("Cannot use both --add-assignee and --remove-assignee at the same time");
                 Environment.ExitCode = 1;
                 return;
             }
 
             // Handle assignee parameter
             string? assignee = addAssignee;
-            if (removeAssignee)
+            if (removeAssignee || addAssignee == "")
             {
                 assignee = "__REMOVE__";
             }
 
-            Environment.ExitCode = await issueCommand.EditAsync(id, title, status, assignee, doneRatio, body, bodyFile, web, CancellationToken.None);
+            Environment.ExitCode = await issueCommand.EditAsync(
+                id, title, status, assignee, doneRatio, body, bodyFile, web, CancellationToken.None,
+                new IssueAdditionalFields(
+                    Priority: parseResult.GetValue(editPriorityOption),
+                    Version: parseResult.GetValue(editVersionOption),
+                    Notes: parseResult.GetValue(editNotesOption)),
+                parseResult.GetValue(editJsonOption));
         });
 
         command.Add(editCommand);
@@ -291,7 +327,7 @@ public class IssueCommand
             // Validate that both assignee options are not set
             if (!string.IsNullOrEmpty(addAssignee) && removeAssignee)
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] Cannot use both --add-assignee and --remove-assignee at the same time");
+                ErrorConsole.Error("Cannot use both --add-assignee and --remove-assignee at the same time");
                 Environment.ExitCode = 1;
                 return;
             }
@@ -327,6 +363,7 @@ public class IssueCommand
         closeIdsArgument.Arity = ArgumentArity.OneOrMore;
         var closeMessageOption = new Option<string?>("--message") { Description = "Add a comment when closing" };
         closeMessageOption.Aliases.Add("-m");
+        closeMessageOption.Aliases.Add("--comment");
         var closeStatusOption = new Option<string?>("--status") { Description = "Specific status to use for closing" };
         closeStatusOption.Aliases.Add("-s");
         var closeDoneRatioOption = new Option<int?>("--done-ratio") { Description = "Progress percentage (default: 100)" };
@@ -416,7 +453,7 @@ public class IssueCommand
         string? author,
         CancellationToken cancellationToken)
     {
-        return await ListAsyncCore(assignee, status, project, limit, offset, json, web, absoluteTime, search, sort, priority, author, null, cancellationToken);
+        return await ListAsyncCore(assignee, status, project, limit, offset, json ? true : null, web, absoluteTime, search, sort, priority, author, null, cancellationToken);
     }
 
     private async Task<int> ListAsyncCore(
@@ -425,7 +462,7 @@ public class IssueCommand
         string? project,
         int? limit,
         int? offset,
-        bool json,
+        bool? jsonOption,
         bool web,
         bool absoluteTime,
         string? search,
@@ -439,6 +476,10 @@ public class IssueCommand
         {
             _logger.LogDebug("Listing issues with filters - Assignee: {Assignee}, Status: {Status}, Project: {Project}, Priority: {Priority}, Author: {Author}, Search: {Search}, Sort: {Sort}",
                 assignee, status, project, priority, author, search, sort);
+
+            var preferences = (await _configService.LoadConfigAsync()).Preferences;
+            var json = jsonOption ?? preferences.DefaultFormat.Equals("json", StringComparison.OrdinalIgnoreCase);
+            var effectiveLimit = limit ?? preferences.PageSize;
 
             // Handle @me special value
             assignee = await ResolveAssigneeAsync(assignee, cancellationToken);
@@ -463,9 +504,9 @@ public class IssueCommand
             {
                 if (!IsValidSortParameter(sort))
                 {
-                    AnsiConsole.MarkupLine($"[red]Error:[/] Invalid sort parameter: {sort}");
-                    AnsiConsole.MarkupLine("[dim]Valid fields: id, subject, status, priority, author, assigned_to, updated_on, created_on, start_date, due_date, done_ratio, category, fixed_version[/]");
-                    AnsiConsole.MarkupLine("[dim]Format: field or field:asc or field:desc (e.g., updated_on:desc or priority:desc,id)[/]");
+                    ErrorConsole.Error($"Invalid sort parameter: {sort}");
+                    ErrorConsole.Hint("Valid fields: id, subject, status, priority, author, assigned_to, updated_on, created_on, start_date, due_date, done_ratio, category, fixed_version");
+                    ErrorConsole.Hint("Format: field or field:asc or field:desc (e.g., updated_on:desc or priority:desc,id)");
                     return 1;
                 }
             }
@@ -489,7 +530,7 @@ public class IssueCommand
                     assignee,
                     statusFilter,
                     project,
-                    limit ?? 30,
+                    effectiveLimit,
                     offset,
                     sort,
                     cancellationToken);
@@ -504,7 +545,7 @@ public class IssueCommand
                     PriorityId = priorityFilter,
                     AuthorId = author,
                     FixedVersionId = targetVersionFilter,
-                    Limit = limit ?? 30, // Default limit to 30
+                    Limit = effectiveLimit,
                     Offset = offset,
                     Sort = sort
                 };
@@ -543,16 +584,12 @@ public class IssueCommand
                 else
                 {
                     // Check config setting
-                    var config = await _configService.LoadConfigAsync();
-                    if (config.Preferences?.Time?.Format != null)
+                    timeFormat = preferences.Time.Format.ToLower() switch
                     {
-                        timeFormat = config.Preferences.Time.Format.ToLower() switch
-                        {
-                            "absolute" => TimeFormat.Absolute,
-                            "utc" => TimeFormat.Utc,
-                            _ => TimeFormat.Relative
-                        };
-                    }
+                        "absolute" => TimeFormat.Absolute,
+                        "utc" => TimeFormat.Utc,
+                        _ => TimeFormat.Relative
+                    };
                 }
 
                 _tableFormatter.SetTimeFormat(timeFormat);
@@ -564,19 +601,19 @@ public class IssueCommand
         catch (ValidationException ex)
         {
             _logger.LogError(ex, "Validation error while listing issues");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
         catch (RedmineApiException ex)
         {
             _logger.LogError(ex, "API error while listing issues");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error while listing issues");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
     }
@@ -756,25 +793,22 @@ public class IssueCommand
                 return;
             }
 
-            // Fallback to platform-specific commands
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                Process.Start(new ProcessStartInfo("cmd", $"/c start {url.Replace("&", "^&")}") { CreateNoWindow = true });
-            }
-            else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-            {
-                Process.Start("open", url);
-            }
-            else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
-            {
-                Process.Start("xdg-open", url);
-            }
+            Process.Start(CreateBrowserStartInfo(url));
         }
         catch (Exception ex)
         {
-            AnsiConsole.MarkupLine($"[yellow]Warning: Could not open browser automatically. Please open this URL manually: {url}[/]");
-            AnsiConsole.MarkupLine($"[dim]Error: {ex.Message}[/]");
+            ErrorConsole.Warning($"Could not open browser automatically. Please open this URL manually: {url}");
+            ErrorConsole.Hint(ex.Message);
         }
+    }
+
+    internal static ProcessStartInfo CreateBrowserStartInfo(string url)
+    {
+        // シェルに URL を解釈させると、URL 内の記号がコマンドとして実行されうる
+        if (OperatingSystem.IsWindows())
+            return new ProcessStartInfo(url) { UseShellExecute = true };
+
+        return new ProcessStartInfo(OperatingSystem.IsMacOS() ? "open" : "xdg-open", [url]);
     }
 
     private async Task<int> OpenInBrowserAsync(
@@ -785,14 +819,24 @@ public class IssueCommand
         var profile = await _configService.GetActiveProfileAsync();
         if (profile == null)
         {
-            AnsiConsole.MarkupLine("[red]Error:[/] No active profile found. Please run 'redmine auth login' first.");
+            ErrorConsole.Error("No active profile found. Please run 'redmine auth login' first.");
             return 1;
         }
 
         var url = urlBuilder(profile);
+
+        // OS に渡す URL は、実行ファイルや他のアプリを起動しうるため HTTP と HTTPS に限る
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            ErrorConsole.Error($"Only HTTP and HTTPS URLs can be opened in the browser: {url}");
+            return 1;
+        }
+
+        url = uri.AbsoluteUri;
         _logger.LogDebug("Opening {ResourceType} in browser: {Url}", resourceType, url);
         OpenInBrowser(url);
-        AnsiConsole.MarkupLine($"[green]Opening {resourceType} in browser: {Markup.Escape(url)}[/]");
+        AnsiConsole.MarkupLine($"[green]Opening {resourceType} in browser: {TerminalText.Escape(url)}[/]");
         return 0;
     }
 
@@ -855,18 +899,18 @@ public class IssueCommand
 
             if (ex.StatusCode == 404)
             {
-                AnsiConsole.MarkupLine($"[red]Error:[/] Issue #{issueId} not found.");
+                ErrorConsole.Error($"Issue #{issueId} not found.");
             }
             else
             {
-                AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+                ErrorConsole.Error(ex.Message);
             }
             return 1;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error while viewing issue {IssueId}", issueId);
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
     }
@@ -877,7 +921,9 @@ public class IssueCommand
         string? description,
         string? assignee,
         bool web,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IssueAdditionalFields? additionalFields = null,
+        bool json = false)
     {
         try
         {
@@ -893,7 +939,7 @@ public class IssueCommand
             }
 
             // Interactive mode if no options provided
-            if (string.IsNullOrEmpty(project) && string.IsNullOrEmpty(title))
+            if (!json && string.IsNullOrEmpty(project) && string.IsNullOrEmpty(title))
             {
                 return await CreateInteractiveAsync(cancellationToken);
             }
@@ -901,14 +947,14 @@ public class IssueCommand
             // Validate required fields
             if (string.IsNullOrEmpty(title))
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] Title is required");
+                ErrorConsole.Error("Title is required");
                 return 1;
             }
 
             // Validate required fields
             if (string.IsNullOrEmpty(project))
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] Project is required");
+                ErrorConsole.Error("Project is required");
                 return 1;
             }
 
@@ -918,19 +964,26 @@ public class IssueCommand
                 title,
                 description,
                 assignee,
-                cancellationToken);
+                cancellationToken,
+                additionalFields);
+
+            if (json)
+            {
+                _jsonFormatter.FormatIssueDetails(createdIssue);
+                return 0;
+            }
 
             // Show success message with URL
             var profile = await _configService.GetActiveProfileAsync();
             if (profile != null)
             {
                 var issueUrl = $"{profile.Url.TrimEnd('/')}/issues/{createdIssue.Id}";
-                AnsiConsole.MarkupLine($"[green]✓[/] Issue #{createdIssue.Id} created: {Markup.Escape(createdIssue.Subject)}");
-                AnsiConsole.MarkupLine($"[dim]View at: {Markup.Escape(issueUrl)}[/]");
+                AnsiConsole.MarkupLine($"[green]✓[/] Issue #{createdIssue.Id} created: {TerminalText.Escape(createdIssue.Subject)}");
+                AnsiConsole.MarkupLine($"[dim]View at: {TerminalText.Escape(issueUrl)}[/]");
             }
             else
             {
-                AnsiConsole.MarkupLine($"[green]✓[/] Issue #{createdIssue.Id} created: {Markup.Escape(createdIssue.Subject)}");
+                AnsiConsole.MarkupLine($"[green]✓[/] Issue #{createdIssue.Id} created: {TerminalText.Escape(createdIssue.Subject)}");
             }
 
             return 0;
@@ -938,19 +991,19 @@ public class IssueCommand
         catch (ValidationException ex)
         {
             _logger.LogError(ex, "Validation error while creating issue");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
         catch (RedmineApiException ex)
         {
             _logger.LogError(ex, "API error while creating issue");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error while creating issue");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
     }
@@ -972,7 +1025,7 @@ public class IssueCommand
             var projects = await _redmineService.GetProjectsAsync(cancellationToken);
             if (projects.Count == 0)
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] No projects available");
+                ErrorConsole.Error("No projects available");
                 return 1;
             }
 
@@ -982,7 +1035,7 @@ public class IssueCommand
                     .Title("Select a project:")
                     .PageSize(10)
                     .MoreChoicesText("[grey](Move up and down to reveal more projects)[/]")
-                    .UseConverter(p => $"{p.Name} ({p.Identifier})")
+                    .UseConverter(p => TerminalText.Escape($"{p.Name} ({p.Identifier})"))
                     .AddChoices(projects));
 
             // Title input
@@ -1030,12 +1083,12 @@ public class IssueCommand
             if (profile != null)
             {
                 var issueUrl = $"{profile.Url.TrimEnd('/')}/issues/{createdIssue.Id}";
-                AnsiConsole.MarkupLine($"[green]✓[/] Issue #{createdIssue.Id} created: {Markup.Escape(createdIssue.Subject)}");
-                AnsiConsole.MarkupLine($"[dim]View at: {Markup.Escape(issueUrl)}[/]");
+                AnsiConsole.MarkupLine($"[green]✓[/] Issue #{createdIssue.Id} created: {TerminalText.Escape(createdIssue.Subject)}");
+                AnsiConsole.MarkupLine($"[dim]View at: {TerminalText.Escape(issueUrl)}[/]");
             }
             else
             {
-                AnsiConsole.MarkupLine($"[green]✓[/] Issue #{createdIssue.Id} created: {Markup.Escape(createdIssue.Subject)}");
+                AnsiConsole.MarkupLine($"[green]✓[/] Issue #{createdIssue.Id} created: {TerminalText.Escape(createdIssue.Subject)}");
             }
 
             return 0;
@@ -1043,7 +1096,7 @@ public class IssueCommand
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error during interactive issue creation");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
     }
@@ -1298,7 +1351,10 @@ public class IssueCommand
 
         if (string.IsNullOrEmpty(project))
         {
-            throw new ValidationException("--target-version requires --project option");
+            // バージョン ID はプロジェクトによらず一意なので、そのまま絞り込める
+            return int.TryParse(targetVersion, out _)
+                ? targetVersion
+                : throw new ValidationException("--target-version requires --project option when a version name is specified");
         }
 
         // プロジェクト識別子を解決
@@ -1488,7 +1544,9 @@ public class IssueCommand
         string? body,
         string? bodyFile,
         bool web,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IssueAdditionalFields? additionalFields = null,
+        bool json = false)
     {
         try
         {
@@ -1507,21 +1565,27 @@ public class IssueCommand
             // Validate title
             if (title != null && string.IsNullOrWhiteSpace(title))
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] Title cannot be empty");
+                ErrorConsole.Error("Title cannot be empty");
                 return 1;
             }
 
             // Validate done ratio
             if (doneRatio.HasValue && (doneRatio.Value < 0 || doneRatio.Value > 100))
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] Done ratio must be between 0 and 100");
+                ErrorConsole.Error("Done ratio must be between 0 and 100");
                 return 1;
             }
 
             // If no options provided, launch interactive mode
             if (string.IsNullOrEmpty(title) && string.IsNullOrEmpty(status) && string.IsNullOrEmpty(assignee) && !doneRatio.HasValue &&
-                string.IsNullOrEmpty(body) && string.IsNullOrEmpty(bodyFile))
+                string.IsNullOrEmpty(body) && string.IsNullOrEmpty(bodyFile) && additionalFields is not { IsEmpty: false })
             {
+                if (json)
+                {
+                    ErrorConsole.Error("No fields to update");
+                    return 1;
+                }
+
                 return await EditInteractiveAsync(issueId, cancellationToken);
             }
 
@@ -1555,7 +1619,7 @@ public class IssueCommand
                 }
                 catch (ValidationException ex)
                 {
-                    AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+                    ErrorConsole.Error(ex.Message);
                     return 1;
                 }
             }
@@ -1607,7 +1671,7 @@ public class IssueCommand
                         // Read from file
                         if (!File.Exists(bodyFile))
                         {
-                            AnsiConsole.MarkupLine($"[red]Error:[/] File not found: {bodyFile}");
+                            ErrorConsole.Error($"File not found: {bodyFile}");
                             return 1;
                         }
                         description = await File.ReadAllTextAsync(bodyFile, cancellationToken);
@@ -1617,9 +1681,24 @@ public class IssueCommand
                 }
                 catch (Exception ex)
                 {
-                    AnsiConsole.MarkupLine($"[red]Error:[/] Failed to read body file: {ex.Message}");
+                    ErrorConsole.Error($"Failed to read body file: {ex.Message}");
                     return 1;
                 }
+            }
+
+            if (!string.IsNullOrEmpty(additionalFields?.Priority))
+            {
+                fieldsToUpdate.Add($"priority → {additionalFields.Priority}");
+            }
+
+            if (!string.IsNullOrEmpty(additionalFields?.Version))
+            {
+                fieldsToUpdate.Add($"target version → {additionalFields.Version}");
+            }
+
+            if (!string.IsNullOrEmpty(additionalFields?.Notes))
+            {
+                fieldsToUpdate.Add("comment added");
             }
 
             // Log what we're updating
@@ -1633,10 +1712,17 @@ public class IssueCommand
                 assigneeIdOrUsername,
                 description,
                 doneRatio,
-                cancellationToken);
+                cancellationToken,
+                additionalFields);
+
+            if (json)
+            {
+                _jsonFormatter.FormatIssueDetails(updatedIssue);
+                return 0;
+            }
 
             // Show success message with what was updated
-            var updateSummary = string.Join(", ", fieldsToUpdate.Select(f =>
+            var updateSummary = TerminalText.Escape(string.Join(", ", fieldsToUpdate.Select(f =>
                 f switch
                 {
                     "title" => $"title → {updateDetails.GetValueOrDefault("title", "unknown")}",
@@ -1645,14 +1731,14 @@ public class IssueCommand
                     "progress" => $"progress → {updateDetails.GetValueOrDefault("progress", "unknown")}",
                     "description" => $"description → {updateDetails.GetValueOrDefault("description", "unknown")}",
                     _ => f
-                }));
+                })));
 
             var profile = await _configService.GetActiveProfileAsync();
             if (profile != null)
             {
                 var issueUrl = $"{profile.Url.TrimEnd('/')}/issues/{updatedIssue.Id}";
                 AnsiConsole.MarkupLine($"[green]✓[/] Issue #{updatedIssue.Id} updated ({updateSummary})");
-                AnsiConsole.MarkupLine($"[dim]View at: {Markup.Escape(issueUrl)}[/]");
+                AnsiConsole.MarkupLine($"[dim]View at: {TerminalText.Escape(issueUrl)}[/]");
             }
             else
             {
@@ -1664,7 +1750,7 @@ public class IssueCommand
         catch (ValidationException ex)
         {
             _logger.LogError(ex, "Validation error while editing issue {IssueId}", issueId);
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
         catch (RedmineApiException ex)
@@ -1673,18 +1759,18 @@ public class IssueCommand
 
             if (ex.StatusCode == 404)
             {
-                AnsiConsole.MarkupLine($"[red]Error:[/] Issue #{issueId} not found.");
+                ErrorConsole.Error($"Issue #{issueId} not found.");
             }
             else
             {
-                AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+                ErrorConsole.Error(ex.Message);
             }
             return 1;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error while editing issue {IssueId}", issueId);
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
     }
@@ -1701,15 +1787,14 @@ public class IssueCommand
 
             // Show current values
             AnsiConsole.MarkupLine("[dim]Current values:[/]");
-            AnsiConsole.MarkupLine($"  Status: {currentIssue.Status?.Name ?? "None"}");
-            AnsiConsole.MarkupLine($"  Assignee: {currentIssue.AssignedTo?.DisplayName ?? "None"}");
+            AnsiConsole.MarkupLine($"  Status: {TerminalText.Escape(currentIssue.Status?.Name ?? "None")}");
+            AnsiConsole.MarkupLine($"  Assignee: {TerminalText.Escape(currentIssue.AssignedTo?.DisplayName ?? "None")}");
             AnsiConsole.MarkupLine($"  Progress: {currentIssue.DoneRatio ?? 0}%");
             AnsiConsole.WriteLine();
 
             // Interactive field selection
             var choices = new List<string> { "Status", "Assignee", "Progress", "Done (save changes)", "Cancel" };
             var updateIssue = new Issue();
-            updateIssue.Subject = currentIssue.Subject; // Always include subject
             bool hasChanges = false;
 
             while (true)
@@ -1742,11 +1827,11 @@ public class IssueCommand
                         var selectedStatus = AnsiConsole.Prompt(
                             new SelectionPrompt<IssueStatus>()
                                 .Title("Select new status:")
-                                .UseConverter(s => s.Name)
+                                .UseConverter(s => TerminalText.Escape(s.Name))
                                 .AddChoices(statuses));
                         updateIssue.Status = selectedStatus;
                         hasChanges = true;
-                        AnsiConsole.MarkupLine($"[green]Status will be changed to: {selectedStatus.Name}[/]");
+                        AnsiConsole.MarkupLine($"[green]Status will be changed to: {TerminalText.Escape(selectedStatus.Name)}[/]");
                         break;
 
                     case "Assignee":
@@ -1756,7 +1841,7 @@ public class IssueCommand
                             var currentUser = await _redmineService.GetCurrentUserAsync(cancellationToken);
                             updateIssue.AssignedTo = currentUser;
                             hasChanges = true;
-                            AnsiConsole.MarkupLine($"[green]Will be assigned to: {currentUser.DisplayName}[/]");
+                            AnsiConsole.MarkupLine($"[green]Will be assigned to: {TerminalText.Escape(currentUser.DisplayName)}[/]");
                         }
                         else
                         {
@@ -1764,11 +1849,11 @@ public class IssueCommand
                             var selectedUser = AnsiConsole.Prompt(
                                 new SelectionPrompt<User>()
                                     .Title("Select assignee:")
-                                    .UseConverter(u => u.DisplayName)
+                                    .UseConverter(u => TerminalText.Escape(u.DisplayName))
                                     .AddChoices(users));
                             updateIssue.AssignedTo = selectedUser;
                             hasChanges = true;
-                            AnsiConsole.MarkupLine($"[green]Will be assigned to: {selectedUser.DisplayName}[/]");
+                            AnsiConsole.MarkupLine($"[green]Will be assigned to: {TerminalText.Escape(selectedUser.DisplayName)}[/]");
                         }
                         break;
 
@@ -1796,7 +1881,7 @@ public class IssueCommand
 
             var updatedIssue = await _redmineService.UpdateIssueAsync(
                 issueId,
-                null, // subject - keep existing
+                null, // 件名は対話編集の対象外
                 statusIdOrName,
                 assigneeIdOrUsername,
                 updateIssue.Description,
@@ -1808,12 +1893,12 @@ public class IssueCommand
             if (profile != null)
             {
                 var issueUrl = $"{profile.Url.TrimEnd('/')}/issues/{updatedIssue.Id}";
-                AnsiConsole.MarkupLine($"[green]✓[/] Issue #{updatedIssue.Id} updated: {Markup.Escape(updatedIssue.Subject)}");
-                AnsiConsole.MarkupLine($"[dim]View at: {Markup.Escape(issueUrl)}[/]");
+                AnsiConsole.MarkupLine($"[green]✓[/] Issue #{updatedIssue.Id} updated: {TerminalText.Escape(updatedIssue.Subject)}");
+                AnsiConsole.MarkupLine($"[dim]View at: {TerminalText.Escape(issueUrl)}[/]");
             }
             else
             {
-                AnsiConsole.MarkupLine($"[green]✓[/] Issue #{updatedIssue.Id} updated: {Markup.Escape(updatedIssue.Subject)}");
+                AnsiConsole.MarkupLine($"[green]✓[/] Issue #{updatedIssue.Id} updated: {TerminalText.Escape(updatedIssue.Subject)}");
             }
 
             return 0;
@@ -1821,7 +1906,7 @@ public class IssueCommand
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error during interactive issue edit");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
     }
@@ -1840,21 +1925,21 @@ public class IssueCommand
             if (string.IsNullOrEmpty(options.Message) && string.IsNullOrEmpty(options.Title) && string.IsNullOrEmpty(options.Status) &&
                 !options.DoneRatio.HasValue && string.IsNullOrEmpty(options.Description) && string.IsNullOrEmpty(options.DescriptionFile) && string.IsNullOrEmpty(options.Assignee))
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] At least one option must be provided");
+                ErrorConsole.Error("At least one option must be provided");
                 return 1;
             }
 
             // Validate title
             if (options.Title != null && string.IsNullOrWhiteSpace(options.Title))
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] Title cannot be empty");
+                ErrorConsole.Error("Title cannot be empty");
                 return 1;
             }
 
             // Validate done ratio
             if (options.DoneRatio.HasValue && (options.DoneRatio.Value < 0 || options.DoneRatio.Value > 100))
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] Done ratio must be between 0 and 100");
+                ErrorConsole.Error("Done ratio must be between 0 and 100");
                 return 1;
             }
 
@@ -1878,7 +1963,7 @@ public class IssueCommand
                         // Read from file
                         if (!File.Exists(options.DescriptionFile))
                         {
-                            AnsiConsole.MarkupLine($"[red]Error:[/] File not found: {options.DescriptionFile}");
+                            ErrorConsole.Error($"File not found: {options.DescriptionFile}");
                             return 1;
                         }
                         description = await File.ReadAllTextAsync(options.DescriptionFile, cancellationToken);
@@ -1886,7 +1971,7 @@ public class IssueCommand
                 }
                 catch (Exception ex)
                 {
-                    AnsiConsole.MarkupLine($"[red]Error:[/] Failed to read body file: {ex.Message}");
+                    ErrorConsole.Error($"Failed to read body file: {ex.Message}");
                     return 1;
                 }
             }
@@ -1909,7 +1994,7 @@ public class IssueCommand
                 }
                 catch (ValidationException ex)
                 {
-                    AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+                    ErrorConsole.Error(ex.Message);
                     return 1;
                 }
             }
@@ -1986,18 +2071,18 @@ public class IssueCommand
 
             if (ex.StatusCode == 404)
             {
-                AnsiConsole.MarkupLine($"[red]Error:[/] Issue #{options.IssueId} not found.");
+                ErrorConsole.Error($"Issue #{options.IssueId} not found.");
             }
             else
             {
-                AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+                ErrorConsole.Error(ex.Message);
             }
             return 1;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error while processing issue {IssueId}", options.IssueId);
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
     }
@@ -2153,12 +2238,12 @@ public class IssueCommand
         if (profile != null)
         {
             var issueUrl = $"{profile.Url.TrimEnd('/')}/issues/{issueId}";
-            AnsiConsole.MarkupLine($"[green]✓[/] {action} to issue #{issueId}");
-            AnsiConsole.MarkupLine($"[dim]View at: {Markup.Escape(issueUrl)}[/]");
+            AnsiConsole.MarkupLine($"[green]✓[/] {TerminalText.Escape(action)} to issue #{issueId}");
+            AnsiConsole.MarkupLine($"[dim]View at: {TerminalText.Escape(issueUrl)}[/]");
         }
         else
         {
-            AnsiConsole.MarkupLine($"[green]✓[/] {action} to issue #{issueId}");
+            AnsiConsole.MarkupLine($"[green]✓[/] {TerminalText.Escape(action)} to issue #{issueId}");
         }
     }
 
@@ -2170,15 +2255,13 @@ public class IssueCommand
 
             var issue = await _redmineService.GetIssueAsync(issueId, false, cancellationToken);
 
-            if (issue.Attachments == null || issue.Attachments.Count == 0)
-            {
-                AnsiConsole.MarkupLine($"[yellow]No attachments found for issue #{issueId}[/]");
-                return 0;
-            }
-
             if (json)
             {
-                _jsonFormatter.FormatObject(issue.Attachments);
+                _jsonFormatter.FormatAttachments(issue.Attachments ?? []);
+            }
+            else if (issue.Attachments == null || issue.Attachments.Count == 0)
+            {
+                AnsiConsole.MarkupLine($"[yellow]No attachments found for issue #{issueId}[/]");
             }
             else
             {
@@ -2190,13 +2273,13 @@ public class IssueCommand
         catch (RedmineApiException ex)
         {
             _logger.LogError(ex, "Failed to list attachments for issue {IssueId}", issueId);
-            AnsiConsole.MarkupLine($"[red]Error: {ex.Message}[/]");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error listing attachments for issue {IssueId}", issueId);
-            AnsiConsole.MarkupLine("[red]Error: An unexpected error occurred[/]");
+            ErrorConsole.Error("An unexpected error occurred");
             return 1;
         }
     }
@@ -2228,7 +2311,7 @@ public class IssueCommand
                     new MultiSelectionPrompt<Attachment>()
                         .Title("Select attachments to download:")
                         .NotRequired()
-                        .UseConverter(a => $"{a.Filename} ({FormatFileSize(a.Filesize)})")
+                        .UseConverter(a => TerminalText.Escape($"{a.Filename} ({FormatFileSize(a.Filesize)})"))
                         .AddChoices(issue.Attachments));
 
                 if (attachmentsToDownload.Count == 0)
@@ -2268,7 +2351,8 @@ public class IssueCommand
 
                     foreach (var attachment in attachmentsToDownload)
                     {
-                        var task = ctx.AddTask($"[green]Downloading {attachment.Filename}[/]");
+                        var safeFilename = SafeFilename.From(attachment.Filename);
+                        var task = ctx.AddTask($"[green]Downloading {Markup.Escape(safeFilename)}[/]");
 
                         downloadTasks.Add(Task.Run(async () =>
                         {
@@ -2283,14 +2367,14 @@ public class IssueCommand
                                 // Generate unique filename and create file (thread-safe)
                                 lock (filenameLock)
                                 {
-                                    fileName = attachment.Filename;
+                                    fileName = safeFilename;
                                     filePath = Path.Combine(outputDirectory, fileName);
 
                                     var counter = 1;
                                     while (File.Exists(filePath) || usedFilenames.Contains(filePath))
                                     {
-                                        var fileNameWithoutExt = Path.GetFileNameWithoutExtension(attachment.Filename);
-                                        var extension = Path.GetExtension(attachment.Filename);
+                                        var fileNameWithoutExt = Path.GetFileNameWithoutExtension(safeFilename);
+                                        var extension = Path.GetExtension(safeFilename);
                                         fileName = $"{fileNameWithoutExt}_{counter}{extension}";
                                         filePath = Path.Combine(outputDirectory, fileName);
                                         counter++;
@@ -2321,7 +2405,7 @@ public class IssueCommand
                                 task.Increment(100);
                                 Interlocked.Increment(ref downloadedCount);
 
-                                AnsiConsole.MarkupLine($"[green]✓[/] Downloaded {Markup.Escape(attachment.Filename)} as {Markup.Escape(fileName)}");
+                                AnsiConsole.MarkupLine($"[green]✓[/] Downloaded {TerminalText.Escape(attachment.Filename)} as {TerminalText.Escape(fileName)}");
                             }
                             catch (Exception ex)
                             {
@@ -2345,10 +2429,9 @@ public class IssueCommand
 
             if (errors.Count > 0)
             {
-                AnsiConsole.MarkupLine("[red]Failed to download:[/]");
                 foreach (var error in errors)
                 {
-                    AnsiConsole.MarkupLine($"  [red]✗[/] {Markup.Escape(error)}");
+                    ErrorConsole.Error($"Failed to download {error}");
                 }
                 return 1;
             }
@@ -2358,13 +2441,13 @@ public class IssueCommand
         catch (RedmineApiException ex)
         {
             _logger.LogError(ex, "Failed to download attachments for issue {IssueId}", issueId);
-            AnsiConsole.MarkupLine($"[red]Error: {ex.Message}[/]");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error downloading attachments for issue {IssueId}", issueId);
-            AnsiConsole.MarkupLine("[red]Error: An unexpected error occurred[/]");
+            ErrorConsole.Error("An unexpected error occurred");
             return 1;
         }
     }
@@ -2435,7 +2518,7 @@ public class IssueCommand
 
             if (issueIds.Length == 0)
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] No issue IDs specified");
+                ErrorConsole.Error("No issue IDs specified");
                 return 1;
             }
 
@@ -2445,7 +2528,7 @@ public class IssueCommand
             // Validate done ratio
             if (doneRatio < 0 || doneRatio > 100)
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] Done ratio must be between 0 and 100");
+                ErrorConsole.Error("Done ratio must be between 0 and 100");
                 return 1;
             }
 
@@ -2464,7 +2547,7 @@ public class IssueCommand
 
                 if (defaultCloseStatus == null)
                 {
-                    AnsiConsole.MarkupLine("[red]Error:[/] No closed status found in the system");
+                    ErrorConsole.Error("No closed status found in the system");
                     return 1;
                 }
 
@@ -2479,7 +2562,7 @@ public class IssueCommand
 
                 if (resolvedStatus != null && resolvedStatus.IsClosed != true)
                 {
-                    AnsiConsole.MarkupLine($"[yellow]Warning:[/] Status '{resolvedStatus.Name}' is not a closed status, but proceeding anyway");
+                    ErrorConsole.Warning($"Status '{resolvedStatus.Name}' is not a closed status, but proceeding anyway");
                 }
 
                 closeStatusId = resolvedStatusId;
@@ -2496,12 +2579,12 @@ public class IssueCommand
                     // Check if already closed
                     if (currentIssue.Status?.IsClosed == true)
                     {
-                        AnsiConsole.MarkupLine($"[yellow]Warning:[/] Issue #{issueId} is already closed (status: {currentIssue.Status.Name})");
+                        ErrorConsole.Warning($"Issue #{issueId} is already closed (status: {currentIssue.Status.Name})");
                         closedIssues.Add(currentIssue);
                         continue;
                     }
 
-                    // Update the issue
+                    // 終了とコメントを 1 回の更新で送る。分けると、片方だけが反映された状態が残りうる。
                     var updatedIssue = await _redmineService.UpdateIssueAsync(
                         issueId,
                         null, // keep existing subject
@@ -2509,13 +2592,8 @@ public class IssueCommand
                         null, // keep existing assignee
                         null, // keep existing description
                         doneRatio,
-                        cancellationToken);
-
-                    // Add comment if specified
-                    if (!string.IsNullOrEmpty(message))
-                    {
-                        await _redmineService.AddCommentAsync(issueId, message, cancellationToken);
-                    }
+                        cancellationToken,
+                        string.IsNullOrEmpty(message) ? null : new IssueAdditionalFields(Notes: message));
 
                     closedIssues.Add(updatedIssue);
 
@@ -2525,12 +2603,12 @@ public class IssueCommand
                         if (profile != null)
                         {
                             var issueUrl = $"{profile.Url.TrimEnd('/')}/issues/{updatedIssue.Id}";
-                            AnsiConsole.MarkupLine($"[green]✓[/] Issue #{updatedIssue.Id} closed: {Markup.Escape(updatedIssue.Subject)}");
-                            AnsiConsole.MarkupLine($"[dim]View at: {Markup.Escape(issueUrl)}[/]");
+                            AnsiConsole.MarkupLine($"[green]✓[/] Issue #{updatedIssue.Id} closed: {TerminalText.Escape(updatedIssue.Subject)}");
+                            AnsiConsole.MarkupLine($"[dim]View at: {TerminalText.Escape(issueUrl)}[/]");
                         }
                         else
                         {
-                            AnsiConsole.MarkupLine($"[green]✓[/] Issue #{updatedIssue.Id} closed: {Markup.Escape(updatedIssue.Subject)}");
+                            AnsiConsole.MarkupLine($"[green]✓[/] Issue #{updatedIssue.Id} closed: {TerminalText.Escape(updatedIssue.Subject)}");
                         }
                     }
                 }
@@ -2541,7 +2619,7 @@ public class IssueCommand
                 }
                 catch (Exception ex)
                 {
-                    errors.Add($"Issue #{issueId}: {ex.Message}");
+                    errors.Add(SecretRedactor.Redact($"Issue #{issueId}: {ex.Message}"));
                     _logger.LogError(ex, "Failed to close issue {IssueId}", issueId);
                 }
             }
@@ -2549,26 +2627,19 @@ public class IssueCommand
             // Output results
             if (json)
             {
-                var result = new
+                _jsonFormatter.FormatCloseResult(new IssueCloseResult
                 {
-                    closed = closedIssues.Select(i => new
-                    {
-                        i.Id,
-                        i.Subject,
-                        Status = i.Status?.Name,
-                        DoneRatio = i.DoneRatio
-                    }),
-                    errors = errors.Select(e => new { error = e })
-                };
-                _jsonFormatter.FormatObject(result);
+                    Closed = closedIssues
+                        .Select(i => new IssueCloseResult.ClosedIssue(i.Id, i.Subject, i.Status?.Name, i.DoneRatio))
+                        .ToList(),
+                    Errors = errors.Select(e => new IssueCloseResult.CloseError(e)).ToList()
+                });
             }
             else if (errors.Count > 0)
             {
-                AnsiConsole.WriteLine();
-                AnsiConsole.MarkupLine("[red]Failed to close some issues:[/]");
                 foreach (var error in errors)
                 {
-                    AnsiConsole.MarkupLine($"  [red]✗[/] {Markup.Escape(error)}");
+                    ErrorConsole.Error($"Failed to close {error}");
                 }
             }
 
@@ -2578,13 +2649,13 @@ public class IssueCommand
         catch (ValidationException ex)
         {
             _logger.LogError(ex, "Validation error while closing issues");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error while closing issues");
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            ErrorConsole.Error(ex.Message);
             return 1;
         }
     }
