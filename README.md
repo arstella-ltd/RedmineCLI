@@ -4,12 +4,12 @@ Redmineチケットをコマンドラインから管理するための、GitHub 
 
 ## 特徴
 
-- 🚀 **高速起動**: Native AOTコンパイルにより100ms以下での起動を実現
-- 🎯 **シンプルな操作**: `gh`コマンドと同様の直感的なコマンド体系
-- 🌍 **クロスプラットフォーム**: Windows、macOS、Linux対応
-- 🔒 **セキュア**: APIキーによる安全な認証
-- 📦 **軽量**: 10MB以下の単一実行ファイル（.NETランタイム不要）
-- 🖼️ **画像表示**: Sixelプロトコル対応ターミナルでの画像インライン表示
+- **単一の実行ファイル**: ランタイムや追加のライブラリは不要です
+- **シンプルな操作**: `gh` コマンドに近いコマンド体系です
+- **クロスプラットフォーム**: Windows、macOS、Linux に対応します
+- **安全な認証**: API キーは OS のキーリングに保存します
+- **自動化に対応**: 主要なコマンドは `--json` で出力できます
+- **画像表示**: Sixel 対応の端末で添付画像を表示できます
 
 ## インストール
 
@@ -60,199 +60,154 @@ sudo mv redmine /usr/local/bin/
 
 ### ソースからビルド
 
-```bash
-git clone https://github.com/yourname/RedmineCLI.git
-cd RedmineCLI
-dotnet publish -c Release -r <RID> -p:PublishAot=true -p:StripSymbols=true
-```
+Go 1.27.5 以降が必要です。
 
-RID (Runtime Identifier)
-- Windows: `win-x64`
-- macOS: `osx-x64` または `osx-arm64`
-- Linux: `linux-x64` または `linux-arm64`
+```bash
+git clone https://github.com/arstella-ltd/RedmineCLI.git
+cd RedmineCLI
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/redmine ./cmd/redmine
+```
 
 ## 使い方
 
 ### 認証
 
 ```bash
-# Redmineサーバーに接続
+# URL と API キーを対話的に入力する（API キーは画面に表示されない）
 redmine auth login
 
-# 接続状態を確認
+# API キーを標準入力から渡す
+redmine auth login --url https://redmine.example.com --with-token < token.txt
+
+# 複数のサーバーを使い分ける
+redmine auth login --profile work --url https://work.example.com/redmine
+redmine config set current_profile work
+
+# 接続先、API キーの取得元、接続結果を確認する
 redmine auth status
 
-# ログアウト
+# 保存した API キーを削除する
 redmine auth logout
 ```
 
-### チケット管理
+API キーは次の順に探します。
+
+1. 環境変数 `REDMINE_API_KEY`
+2. プロファイルの保存先（既定は OS のキーリング）
+
+キーリングが使えない場合はエラーになります。平文のファイルへ自動で切り替えることはありません。平文での保存を選ぶ場合は `auth login --insecure-storage` を使います。
+
+環境変数だけで使う場合は、`REDMINE_API_KEY` と一緒に `REDMINE_URL` を指定します。`REDMINE_URL` は `REDMINE_API_KEY` がないときは無視されます。
+
+### チケット
 
 ```bash
-# チケット一覧を表示（デフォルト：自分に割り当てられたもの）
+# 一覧（既定は未完了のチケット 30 件）
 redmine issue list
+redmine issue list -a @me -p my-project
+redmine issue list --status all --priority "高" --sort updated_on:desc
+redmine issue list --project my-project --version "v1.0"
+redmine issue list --search "会議" --json
+redmine issue list -a @me --web
 
-# 特定のステータスでフィルタ
-redmine issue list --status=open
-
-# プロジェクトでフィルタ（プロジェクト名、識別子、IDが使用可能）
-redmine issue list --project "管理"
-redmine issue list -p my-project
-
-# 優先度でフィルタ（優先度名またはIDが使用可能）
-redmine issue list --priority "高"
-redmine issue list --priority 5
-
-# キーワードでチケットを検索
-redmine issue list --search "会議"
-redmine issue list -q "バグ修正"
-
-# 複合検索（検索と他のフィルターの組み合わせ）
-redmine issue list --search "会議" --status open --assignee @me --project "開発"
-
-# 複数のフィルターを組み合わせ
-redmine issue list --status open --priority "高" --assignee @me
-
-# チケットの詳細を表示
+# 詳細（既定は最新のコメントだけを表示）
 redmine issue view 12345
-
-# チケットの詳細を表示（全てのコメントを表示）
 redmine issue view 12345 --comments
-# または
-redmine issue view 12345 -c
+redmine issue view 12345 --image
 
-# 新しいチケットを作成
-redmine issue create
+# 作成
+redmine issue create -p my-project --subject "ログインの修正" --description "再現手順"
+redmine issue create -p my-project --subject "調査" --tracker Bug -a @me -D description.md
 
-# チケットを更新
-redmine issue edit 12345 --status=closed
+# 更新（指定した項目だけを変更する）
+redmine issue edit 12345 --status Resolved --done-ratio 100 --notes "修正しました"
+redmine issue edit 12345 --assignee john.doe
+redmine issue edit 12345 --assignee=          # 担当者を外す
+echo "新しい説明" | redmine issue edit 12345 -D -
 
-# チケットのタイトルを更新
-redmine issue edit 12345 --title "新しいタイトル"
-redmine issue edit 12345 -t "新しいタイトル"
-
-# チケットの説明を更新
-redmine issue edit 12345 --description "新しい説明文"
-redmine issue edit 12345 -d "新しい説明文"
-
-# ファイルから説明を読み込んで更新
-redmine issue edit 12345 --description-file description.md
-redmine issue edit 12345 -D description.md
-
-# 標準入力から説明を読み込んで更新
-echo "新しい説明文" | redmine issue edit 12345 -D -
-
-# 複数のフィールドを同時に更新
-redmine issue edit 12345 --status=resolved --add-assignee=@me --description "問題を解決しました"
-
-# 担当者を設定
-redmine issue edit 12345 --add-assignee=@me
-redmine issue edit 12345 --add-assignee=john.doe
-
-# 担当者を削除
-redmine issue edit 12345 --remove-assignee
-
-# コメントを追加
-redmine issue comment 12345 --message "作業を開始しました"
+# コメントとクローズ
 redmine issue comment 12345 -m "確認しました"
-
-# チケットの説明欄を更新（コメント追加なし）
-redmine issue comment 12345 --description "更新された説明文"
-redmine issue comment 12345 -d "更新された説明文"
-
-# ファイルから説明欄を読み込んで更新
-redmine issue comment 12345 --description-file description.md
-redmine issue comment 12345 -D description.md
-
-# 標準入力から説明欄を読み込んで更新
-echo "新しい説明" | redmine issue comment 12345 --description-file -
-cat description.md | redmine issue comment 12345 -D -
-
-# コメント追加と説明欄更新を同時に実行
-redmine issue comment 12345 -m "説明を更新しました" --description "新しい説明文"
+redmine issue close 12345 12346 -m "リリース済み"
 ```
 
-### 優先度管理
+プロジェクト、ユーザー、ステータス、優先度、トラッカー、バージョンは、名前でも ID でも指定できます。ユーザーを名前で指定するには、Redmine でユーザー一覧を参照できる権限が必要です。
+
+### 添付ファイル
 
 ```bash
-# 優先度一覧を表示
-redmine priority list
+redmine issue attachment list 12345
+redmine issue attachment download 12345 -o ./files   # すべて保存する
+redmine attachment view 678
+redmine attachment download 678 --force              # 同名のファイルを上書きする
+```
 
-# JSON形式で出力
-redmine priority list --json
+`issue view --image` と `attachment view --image` は、Sixel に対応した端末（Windows Terminal 1.22 以降、iTerm2、WezTerm、mlterm など）で画像を表示します。
+
+### マスター情報
+
+```bash
+redmine user list
+redmine project list
+redmine status list
+redmine priority list
+redmine version list --project my-project
 ```
 
 ### 設定
 
 ```bash
-# 設定値を変更
-redmine config set default-project myproject
-
-# 設定値を確認
-redmine config get default-project
-
-# すべての設定を表示
 redmine config list
+redmine config get time_format
+redmine config set default_project my-project
 ```
 
-## Sixelプロトコルサポート
+| キー | 内容 | 既定値 |
+| --- | --- | --- |
+| `current_profile` | 使用するプロファイル | `default` |
+| `default_project` | `issue create` と `version list` で使うプロジェクト | なし |
+| `time_format` | 日時の表示（`relative`、`absolute`、`utc`） | `relative` |
+| `output_format` | 一覧と詳細の出力形式（`table`、`json`） | `table` |
+| `page_size` | 一覧の件数（1 から 100） | `30` |
 
-RedmineCLIは、Sixelプロトコル対応ターミナルでチケットに添付された画像をインライン表示できます。
+設定ディレクトリは次のとおりです。環境変数 `REDMINE_CONFIG_DIR` で変更できます。
 
-### 対応ターミナル
+- Windows: `%APPDATA%\redmine`
+- macOS / Linux: `~/.config/redmine`
 
-- Windows Terminal (v1.22以降)
-- iTerm2
-- WezTerm
-- mlterm
-- xterm (sixel有効化時)
+`config.yml` に API キーは含まれません。`--insecure-storage` を選んだプロファイルの API キーだけを、接続先の URL と組にして（`<URL>|<プロファイル名>` を見出しにして）`credentials.yml` に保存し、本人だけが読める権限を設定します。
 
-### 有効化方法
-
-Sixelサポートは自動的に検出されますが、手動で有効化する場合は以下の環境変数を設定してください：
-
-```bash
-export SIXEL_SUPPORT=1
-```
-
-## 設定ファイル
-
-設定ファイルは以下の場所に保存されます。
-
-- Windows: `%APPDATA%\redmine\config.yml`
-- macOS/Linux: `~/.config/redmine/config.yml`
-
-## その他のコマンド
+### その他
 
 ```bash
-# ヘルプを表示
 redmine --help
-
-# バージョンとライセンス情報を表示
 redmine --version
 redmine --license
-
-# 詳細なエラー情報（スタックトレース）を表示
-redmine --verbose <command>
-
-# AIエージェント向けの使用方法情報を出力
-redmine llms
+redmine --verbose issue list   # HTTP 要求の概要を標準エラーに出す（API キーは出さない）
+redmine llms                   # AI エージェント向けのコマンド一覧
 ```
+
+`redmine-<名前>` という実行ファイルを用意すると、`redmine <名前>` で呼び出せます。詳しくは [docs/EXTENSION.md](docs/EXTENSION.md) を参照してください。
+
+## .NET 版からの移行
+
+- .NET 版の `config.yml` は読み込めません。移動または削除してから、`redmine auth login` を実行してください。元のファイルを自動で書き換えることはありません。
+- `redmine mcp`、`redmine-board`、パスワードの保存（`--save-password`）は廃止しました。
+- `auth login --api-key` は廃止しました。`--with-token` を使ってください。
+- `issue edit --remove-assignee` は `--assignee=` に変わりました。
+- `issue comment` はコメントの追加だけを行います。ほかの項目と同時に更新する場合は、`issue edit --notes` を使ってください。
+- `issue edit` の対話式の項目選択と、`issue create`、`issue edit` の `--web` は廃止しました。
+- `issue attachment download` は、選択画面を出さずにすべての添付ファイルを保存します。
+- 設定の `time.timezone` と `editor` は廃止しました。
 
 ## 開発
 
-### 必要な環境
-
-- .NET 9 SDK
-- Visual Studio 2022 または VS Code
-
-### ビルド
-
 ```bash
-dotnet build
-dotnet test
-dotnet run -- --help
+go test ./...
+go vet ./...
+gofmt -l .
 ```
+
+依存パッケージを変更したら、`sh scripts/third-party-notices.sh` で `THIRD-PARTY-NOTICES.txt` を更新します。
 
 ## ライセンス
 

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "dotnet format"
+            "command": "gofmt -w cmd internal embed.go"
           }
         ]
       }

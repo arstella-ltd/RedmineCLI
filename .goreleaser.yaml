@@ -1,0 +1,39 @@
+version: 2
+
+project_name: redmine-cli
+
+builds:
+  - id: redmine
+    main: ./cmd/redmine
+    binary: redmine
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/arstella-ltd/RedmineCLI/internal/cli.version={{ .Version }}
+    goos: [windows, darwin, linux]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: windows
+        goarch: arm64
+
+archives:
+  # Scoop、Homebrew、mise のプラグインが参照するため、.NET 版と同じ名前を使う。
+  - formats: [zip]
+    name_template: >-
+      redmine-cli-{{ .Version }}-
+      {{- if eq .Os "windows" }}win{{ else if eq .Os "darwin" }}osx{{ else }}{{ .Os }}{{ end }}-
+      {{- if eq .Arch "amd64" }}x64{{ else }}{{ .Arch }}{{ end }}
+    files:
+      - LICENSE
+      - THIRD-PARTY-NOTICES.txt
+
+checksum:
+  name_template: "checksums-{{ .Version }}.txt"
+
+changelog:
+  use: github
+
+release:
+  prerelease: auto
