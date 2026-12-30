@@ -1,0 +1,99 @@
+/// 画像を Sixel (DEC の端末用画像形式) へ変換する。
+namespace redmine
+
+priv const SIXEL_MAX_WIDTH: u32 = 640
+priv const PALETTE_SIZE: u64 = 256
+
+pub fn sixel_image(bytes: [u8]) -> str fails { image.Error } {
+    let img = image.decode(bytes, image.Caps.default())?
+    if img.w > SIXEL_MAX_WIDTH {
+        let h = std.num.max(1u64, img.h.to_u64() * SIXEL_MAX_WIDTH.to_u64() / img.w.to_u64()).to_u32()
+        img = image.resample(img, SIXEL_MAX_WIDTH, h, .Bilinear)?
+    }
+    sixel_encode(image.flatten_rgba(img, 0xffffff)?)
+}
+
+/// 出現回数の多い 256 色を使い、残りの色は最も近い色へ寄せる。
+pub fn sixel_encode(img: image.Image) -> str {
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    // 色を 1 チャンネル 5 ビットへ丸めて数える。
+    let counts: Vec<u64> = []
+    for _i in 0u64..32768 { counts.push(0) }
+    let keys: Vec<u64> = []
+    for i in 0..w * h {
+        let key = ((img.pixels[i * 4] >> 3).to_u64() << 10) | ((img.pixels[i * 4 + 1] >> 3).to_u64() << 5) | (img.pixels[i * 4 + 2] >> 3).to_u64()
+        counts[key] = counts[key] + 1
+        keys.push(key)
+    }
+    let used: Vec<u64> = []
+    for k in 0u64..32768 { if counts[k] > 0 { used.push(k) } }
+    used.sort_by({ (a: u64, b: u64) -> Ordering => counts[b].cmp(counts[a]) })
+    let size = std.num.min(used.len(), PALETTE_SIZE)
+    let index: Vec<u64> = []
+    for _i in 0u64..32768 { index.push(0) }
+    for n in 0..used.len() {
+        let best: u64 = n
+        if n >= size {
+            let least: u64 = std.u64.MAX
+            for p in 0..size {
+                let d = colour_distance(used[n], used[p])
+                if d < least { least = d; best = p }
+            }
+        }
+        index[used[n]] = best
+    }
+
+    let out = "\u{1b}P0;1;0q\"1;1;$w;$h"
+    for p in 0..size {
+        let k = used[p]
+        out.push("#$p;2;${percent(k >> 10)};${percent((k >> 5) & 31)};${percent(k & 31)}")
+    }
+    let top: u64 = 0
+    while top < h {
+        let rows = std.num.min(6u64, h - top)
+        // 帯の中に出てくる色だけを、色ごとに 1 列ずつ書く。
+        let present: Vec<bool> = []
+        for _p in 0..size { present.push(false) }
+        for i in top * w..(top + rows) * w { present[index[keys[i]]] = true }
+        let first = true
+        for p in 0..size {
+            if !present[p] { continue }
+            if !first { out.push("$$") }
+            first = false
+            out.push("#$p")
+            let run: u64 = 0
+            let last: u8 = 0
+            for x in 0..w {
+                let bits: u8 = 0
+                for r in 0..rows { if index[keys[(top + r) * w + x]] == p { bits = bits | (1u8 << r.to_u8()) } }
+                if run > 0 && bits != last { push_run(mut out, last, run); run = 0 }
+                last = bits
+                run += 1
+            }
+            push_run(mut out, last, run)
+        }
+        top += rows
+        if top < h { out.push("-") }
+    }
+    out.push("\u{1b}\\")
+    out
+}
+
+priv fn percent(five_bits: u64) -> u64 { (five_bits * 100 + 15) / 31 }
+
+priv fn colour_distance(a: u64, b: u64) -> u64 {
+    let sum: u64 = 0
+    for shift in [0u64, 5, 10] {
+        let x = (a >> shift) & 31
+        let y = (b >> shift) & 31
+        let d = if x > y { x - y } else { y - x }
+        sum += d * d
+    }
+    sum
+}
+
+priv fn push_run(mut out: str, bits: u8, run: u64) {
+    if run > 3 { out.push("!$run") }
+    for _i in 0..(if run > 3 { 1 } else { run }) { out.push_byte((63 + bits) & 127) }
+}

@@ -1,0 +1,365 @@
+/// `issue` の各コマンド。
+namespace redmine
+
+pub fn wants_json(s: Session, a: Args) -> bool { a.has("json") || s.config.output_format == "json" }
+
+pub fn time_format(s: Session, a: Args) -> str { if a.has("absolute-time") { "absolute" } else { s.config.time_format.clone() } }
+
+pub fn name_or(n: Option<Named>, fallback: str) -> str {
+    match n { .Some(v) => v.name.clone(), .None => fallback.clone() }
+}
+
+priv fn count_arg(a: Args, name: str, fallback: u64) -> u64 fails { Failure } {
+    let .Some(text) = a.get(name) else { return fallback }
+    try { std.num.parse_u64(text)? } catch { _ => fail failure("Invalid value '$text' for --$name: expected a number") }
+}
+
+priv const SORT_FIELDS: str = "id,subject,status,priority,author,assigned_to,updated_on,created_on,start_date,due_date,done_ratio,category,fixed_version"
+
+pub fn check_sort(sort: str) fails { Failure } {
+    for part in std.text.split(sort, ",") {
+        let bits = std.text.split(part, ":")
+        let known = std.text.split(SORT_FIELDS, ",").contains(bits[0])
+        if !known || bits.len() > 2 || (bits.len() == 2 && bits[1] != "asc" && bits[1] != "desc") {
+            fail failure("Invalid sort '$part'. Use field[:asc|desc] with one of: ${std.text.replace(SORT_FIELDS, ",", ", ")}")
+        }
+    }
+}
+
+/// 状態の絞り込み。`open`、`closed`、`*` は Redmine がそのまま受け付ける。
+priv fn status_filter(s: Session, text: str) -> str needs { App } fails { Failure } {
+    if text.is_empty() { return "" }
+    if same(text, "all") { return "*" }
+    if same(text, "open") { return "open" }
+    if same(text, "closed") { return "closed" }
+    resolve_status(s, text)?
+}
+
+pub fn issue_list(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let sort = a.text("sort")
+    if !sort.is_empty() { check_sort(sort)? }
+    let s = open_session(verbose)?
+    let limit = count_arg(a, "limit", s.config.page_size)?
+    if limit == 0 { fail failure("--limit must be at least 1") }
+    let offset = count_arg(a, "offset", 0)?
+
+    let query = ""
+    let project = a.text("project")
+    if !project.is_empty() { project = resolve_project(s, project)? }
+    param(mut query, "project_id", project)
+    let assignee = a.text("assignee")
+    if !assignee.is_empty() { param(mut query, "assigned_to_id", resolve_user(s, assignee)?) }
+    let author = a.text("author")
+    if !author.is_empty() { param(mut query, "author_id", resolve_user(s, author)?) }
+    let priority = a.text("priority")
+    if !priority.is_empty() { param(mut query, "priority_id", resolve_priority(s, priority)?) }
+    let version = a.text("version")
+    if !version.is_empty() { param(mut query, "fixed_version_id", resolve_version(s, project, version)?) }
+    let status = status_filter(s, a.text("status"))?
+    param(mut query, "sort", sort)
+    let search = a.text("search")
+
+    if a.has("web") {
+        if !search.is_empty() {
+            let q = ""
+            param(mut q, "q", search)
+            return open_browser("${s.profile.url}/search?$q&issues=1", verbose)?
+        }
+        param(mut query, "status_id", match status { "open" => "o", "closed" => "c", _ => status.clone() })
+        return open_browser("${s.profile.url}/issues?set_filter=1${if query.is_empty() { "" } else { "&$query" }}", verbose)?
+    }
+
+    let items: Vec<str> = []
+    if search.is_empty() {
+        param(mut query, "status_id", status)
+        items = get_list(s, "issues.json", "issues", query, offset, limit)?
+    } else {
+        items = search_issues(s, search, query, status, project, offset, limit)?
+    }
+    if wants_json(s, a) { return say_json(json_array(items))? }
+    let issues = decode_all<Issue>(items)?
+    if issues.is_empty() { return say("No issues found.\n")? }
+    let format = time_format(s, a)
+    let rows: Vec<Vec<str>> = [["ID", "SUBJECT", "PRIORITY", "STATUS", "ASSIGNEE", "PROJECT", "DUE DATE", "UPDATED"]]
+    for i in issues {
+        rows.push([
+            "#${i.id}", i.subject.clone(), name_or(i.priority, "-"), name_or(i.status, "-"), name_or(i.assigned_to, "Unassigned"),
+            name_or(i.project, "-"), i.due_date.clone() ?? "Not set", show_time(i.updated_on, format),
+        ])
+    }
+    say(table(rows, 1, terminal_width()))?
+}
+
+/// 検索 API は題名と本文しか返さないため、見つかった番号でチケットを読み直し、残りの条件で絞り込む。
+priv fn search_issues(s: Session, text: str, filters: str, status: str, project: str, offset: u64, limit: u64) -> Vec<str> needs { App } fails { Failure } {
+    let q = ""
+    param(mut q, "q", text)
+    param(mut q, "issues", "1")
+    if status == "open" { param(mut q, "open_issues", "1") }
+    let path = if project.is_empty() { "search.json" } else { "projects/$project/search.json" }
+    let ids: Vec<str> = []
+    for hit in decode_all<SearchHit>(get_list(s, path, "results", q, offset, limit)?)? {
+        if hit.type_name.starts_with("issue") { ids.push("${hit.id}") }
+    }
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < ids.len() {
+        let end = std.num.min(at + 100, ids.len())
+        let query = filters.clone()
+        param(mut query, "issue_id", std.text.join(ids.view_of()[at..end].to_vec(), ","))
+        param(mut query, "status_id", if status.is_empty() { "*" } else { status.clone() })
+        for item in get_list(s, "issues.json", "issues", query, 0, end - at)? { out.push(item.clone()) }
+        at = end
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct SearchHit { id: i64, @std.Json(rename: "type") type_name: str = "" }
+
+/// 404 を「どのチケットか」が分かる文へ変える。
+priv fn issue_error(e: Failure, id: u64) -> Failure {
+    if e.http_status == 404 { Failure { message: "Issue #$id not found.", http_status: 404 } } else { e.clone() }
+}
+
+pub fn get_issue(s: Session, id: u64, include: str) -> str needs { App } fails { Failure } {
+    let query = ""
+    param(mut query, "include", include)
+    let text = try { get(s, endpoint("issues/$id.json", query))? } catch { e => fail issue_error(e, id) }
+    unwrap_json(text, "issue")?
+}
+
+pub fn issue_view(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let id = parse_id(a.operands[0], "issue ID")?
+    let s = open_session(verbose)?
+    if a.has("web") { return open_browser("${s.profile.url}/issues/$id", verbose)? }
+    let raw = get_issue(s, id, "journals,attachments")?
+    if wants_json(s, a) { return say_json(raw)? }
+    let issue = decode<Issue>(raw)?
+    say(issue_text(issue, time_format(s, a), a.has("comments")))?
+    if a.has("image") { show_images(s, issue)? }
+}
+
+priv fn issue_text(i: Issue, format: str, all_comments: bool) -> str needs { std.sys.Clock } {
+    let out = "#${i.id} ${clean(i.subject, false)}\n\n"
+    let facts: Vec<(str, str)> = [
+        ("Project", name_or(i.project, "-")), ("Tracker", name_or(i.tracker, "-")), ("Status", name_or(i.status, "-")),
+        ("Priority", name_or(i.priority, "-")), ("Assignee", name_or(i.assigned_to, "Unassigned")), ("Author", name_or(i.author, "-")),
+        ("Version", name_or(i.fixed_version, "-")), ("Due date", i.due_date.clone() ?? "Not set"), ("Progress", "${i.done_ratio ?? 0}%"),
+        ("Created", show_time(i.created_on, format)), ("Updated", show_time(i.updated_on, format)),
+    ]
+    for f in facts {
+        out.push("${f.0}:")
+        pad(mut out, 10 - f.0.len())
+        out.push("${clean(f.1, false)}\n")
+    }
+    let description = clean(i.description.clone() ?? "", true)
+    if !description.trim().is_empty() { out.push("\nDescription:\n${description.trim_end()}\n") }
+
+    let shown: Vec<Journal> = i.journals.filter({ (j: Journal) -> bool => all_comments || !(j.notes.clone() ?? "").trim().is_empty() })
+    if !shown.is_empty() {
+        out.push("\nHistory:\n")
+        let from: u64 = 0
+        if !all_comments && shown.len() > 1 {
+            from = shown.len() - 1
+            out.push("———————— Not showing $from comments ————————\n")
+        }
+        for k in from..shown.len() { push_journal(mut out, shown[k], format) }
+        if from > 0 { out.push("\nUse --comments to view the full conversation\n") }
+    }
+    if !i.attachments.is_empty() { out.push("\nAttachments:\n${attachment_table(i.attachments, format)}") }
+    out
+}
+
+priv fn push_journal(mut out: str, j: Journal, format: str) needs { std.sys.Clock } {
+    out.push("\n#${j.id} ${clean(name_or(j.user, "Unknown"), false)} - ${show_time(j.created_on, format)}\n")
+    for d in j.details {
+        let name = clean(d.name, false)
+        out.push("  Changed $name from '${clean(d.old_value.clone() ?? "", false)}' to '${clean(d.new_value.clone() ?? "", false)}'\n")
+    }
+    let notes = clean(j.notes.clone() ?? "", true)
+    if !notes.trim().is_empty() { out.push("${notes.trim_end()}\n") }
+}
+
+/// `{"issue":{...}}` の中身を、指定された項目だけで組む。
+pub struct Fields { parts: Vec<str> = [] }
+
+pub fn Fields.text(mut f: Fields, key: str, value: str) { f.parts.push("${std.json.encode(key)}:${std.json.encode(value)}") }
+/// `value` は数値の文字列。空文字列は「値を消す」指定として `""` を送る。
+pub fn Fields.id(mut f: Fields, key: str, value: str) { f.parts.push("${std.json.encode(key)}:${if is_number(value) { value.clone() } else { std.json.encode(value) }}") }
+pub fn Fields.body(f: Fields) -> str { "{\"issue\":{${std.text.join(f.parts, ",")}}}" }
+
+pub fn issue_create(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let s = open_session(verbose)?
+    let project = a.text("project")
+    if project.is_empty() { project = s.profile.default_project.clone() }
+    if a.has("web") {
+        let place = if project.is_empty() { "" } else { "/projects/$project" }
+        return open_browser("${s.profile.url}$place/issues/new", verbose)?
+    }
+    if project.is_empty() { fail failure("--project is required (or set default_project with 'redmine config set')") }
+    let subject = a.text("subject")
+    if subject.trim().is_empty() { fail failure("--subject is required and cannot be empty") }
+    let f = Fields {}
+    let project_id = resolve_project(s, project)?
+    f.id("project_id", project_id)
+    f.text("subject", subject)
+    if a.get("description") is .Some(v) { f.text("description", v) }
+    if a.get("tracker") is .Some(v) { f.id("tracker_id", resolve_tracker(s, v)?) }
+    if a.get("priority") is .Some(v) { f.id("priority_id", resolve_priority(s, v)?) }
+    let assignee = a.text("assignee")
+    if !assignee.is_empty() { f.id("assigned_to_id", resolve_user(s, assignee)?) }
+    let version = a.text("version")
+    if !version.is_empty() { f.id("fixed_version_id", resolve_version(s, project_id, version)?) }
+    let raw = unwrap_json(post(s, "issues.json", f.body())?, "issue")?
+    if wants_json(s, a) { return say_json(raw)? }
+    let issue = decode<Issue>(raw)?
+    say("✓ Issue #${issue.id} created: ${clean(issue.subject, false)}\nView at: ${s.profile.url}/issues/${issue.id}\n")?
+}
+
+pub fn done_ratio(text: str) -> str fails { Failure } {
+    let n = std.num.parse_u64(text) ?? 101
+    if n > 100 { fail failure("Done ratio must be between 0 and 100") }
+    "$n"
+}
+
+pub fn issue_edit(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let id = parse_id(a.operands[0], "issue ID")?
+    let s = open_session(verbose)?
+    if a.has("web") { return open_browser("${s.profile.url}/issues/$id/edit", verbose)? }
+    let f = Fields {}
+    let changes: Vec<str> = []
+    if a.get("subject") is .Some(v) {
+        if v.trim().is_empty() { fail failure("Subject cannot be empty") }
+        f.text("subject", v)
+        changes.push("subject")
+    }
+    if a.get("description") is .Some(v) { f.text("description", v); changes.push("description") }
+    if a.get("status") is .Some(v) {
+        if v.is_empty() || same(v, "all") || same(v, "open") || same(v, "closed") {
+            fail failure("Cannot directly set status to '$v'. Please specify a specific status name or ID.")
+        }
+        f.id("status_id", resolve_status(s, v)?)
+        changes.push("status → $v")
+    }
+    if a.get("priority") is .Some(v) { f.id("priority_id", resolve_priority(s, v)?); changes.push("priority → $v") }
+    // 指定なし、空文字列 (担当を外す)、値ありの 3 通りを区別する。
+    if a.get("assignee") is .Some(v) {
+        f.id("assigned_to_id", if v.is_empty() { "" } else { resolve_user(s, v)? })
+        changes.push(if v.is_empty() { "assignee cleared" } else { "assignee → $v" })
+    }
+    if a.get("done-ratio") is .Some(v) { f.id("done_ratio", done_ratio(v)?); changes.push("progress → $v%") }
+    if a.get("version") is .Some(v) {
+        let version_id = ""
+        if is_number(v) {
+            version_id = v.clone()
+        } else if !v.is_empty() {
+            let project = decode<Issue>(get_issue(s, id, "")?)?.project
+            version_id = resolve_version(s, match project { .Some(p) => "${p.id}", .None => "" }, v)?
+        }
+        f.id("fixed_version_id", version_id)
+        changes.push(if v.is_empty() { "version cleared" } else { "version → $v" })
+    }
+    if a.get("notes") is .Some(v) { f.text("notes", v); changes.push("comment added") }
+    if changes.is_empty() { fail failure("At least one option must be provided. Run 'redmine issue edit --help'.") }
+    update(s, id, f)?
+    if wants_json(s, a) { return say_json(get_issue(s, id, "")?)? }
+    say("✓ Issue #$id updated (${clean(std.text.join(changes, ", "), false)})\nView at: ${s.profile.url}/issues/$id\n")?
+}
+
+priv fn update(s: Session, id: u64, f: Fields) needs { App } fails { Failure } {
+    try { put(s, "issues/$id.json", f.body())? } catch { e => fail issue_error(e, id) }
+}
+
+pub fn issue_comment(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let id = parse_id(a.operands[0], "issue ID")?
+    let message = a.text("message")
+    if message.trim().is_empty() { fail failure("--message is required and cannot be empty") }
+    let s = open_session(verbose)?
+    let f = Fields {}
+    f.text("notes", message)
+    update(s, id, f)?
+    say("✓ Comment added to issue #$id\nView at: ${s.profile.url}/issues/$id\n")?
+}
+
+/// 終了の更新を送り、読み直した内容を返す。ワークフローで許可されないステータスの変更を、Redmine は成功応答のまま無視する。
+priv fn close_issue(s: Session, id: u64, status: Status, f: Fields) -> Issue needs { App } fails { Failure } {
+    update(s, id, f)?
+    let raw = try { get_issue(s, id, "")? } catch {
+        Failure { message, http_status, .. } => fail Failure { message: "The update was sent, but the result cannot be read: $message", http_status },
+    }
+    let issue = decode<Issue>(raw)?
+    if issue.status is .Some(now) { if now.id == status.id { return issue } }
+    fail failure("The status is still '${clean(name_or(issue.status, "-"), false)}'. The workflow may not allow this change; other fields may have been updated.")
+}
+
+/// `issue close --json` の `closed` の 1 件。サーバーから読んだ現在の値を出す。
+pub fn closed_json(i: Issue) -> str {
+    let status = match i.status { .Some(v) => std.json.encode(v.name), .None => "null" }
+    "{\"id\":${i.id},\"subject\":${std.json.encode(i.subject)},\"status\":$status,\"done_ratio\":${i.done_ratio ?? 0}}"
+}
+
+pub fn issue_close(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let ids: Vec<u64> = []
+    for text in a.operands { ids.push(parse_id(text, "issue ID")?) }
+    let ratio = if a.has("done-ratio") { done_ratio(a.text("done-ratio"))? } else { "100" }
+    let s = open_session(verbose)?
+    let json = wants_json(s, a)
+    let all = statuses(s)?
+    let wanted = a.text("status")
+    let target: Option<Status> = .None
+    for x in all {
+        if x.is_closed && target is .None && (wanted.is_empty() || same(x.name, wanted) || "${x.id}" == wanted) { target = .Some(x.clone()) }
+    }
+    let .Some(status) = target else {
+        fail failure(if wanted.is_empty() { "The server has no closed status." } else { "'$wanted' is not a closed status." })
+    }
+
+    let closed: Vec<str> = []
+    let errors: Vec<str> = []
+    for id in ids {
+        try {
+            let current = decode<Issue>(get_issue(s, id, "")?)?
+            let already = false
+            for x in all { if x.is_closed && current.status is .Some(st) { if st.id == x.id { already = true } } }
+            if already {
+                say_err("Warning: Issue #$id is already closed (status: ${clean(name_or(current.status, "-"), false)})")
+                closed.push(closed_json(current))
+                continue
+            }
+            let f = Fields {}
+            f.id("status_id", "${status.id}")
+            f.id("done_ratio", ratio)
+            if !a.text("comment").is_empty() { f.text("notes", a.text("comment")) }
+            let issue = close_issue(s, id, status, f)?
+            closed.push(closed_json(issue))
+            if !json { say("✓ Issue #$id closed: ${clean(issue.subject, false)}\n")? }
+        } catch {
+            // 1 件の失敗で残りを止めない。
+            Failure { message, .. } => {
+                errors.push("{\"id\":$id,\"error\":${std.json.encode(Secrets.redact(message))}}")
+                say_err("Error: Issue #$id: $message")
+            }
+        }
+    }
+    if json { say_json("{\"closed\":${json_array(closed)},\"errors\":${json_array(errors)}}")? }
+    if !errors.is_empty() { fail Failure { message: "" } }
+}
+
+/// 既定のブラウザーで開く。URL はシェルを通さずに渡す。
+pub fn open_browser(url: str, verbose: bool) needs { App } fails { Failure } {
+    let disabled = std.sys.Env.var("REDMINE_CLI_DISABLE_BROWSER") ?? ""
+    if disabled == "1" || disabled == "true" { return say("Browser opening disabled. URL: $url\n")? }
+    let program = std.sys.Env.var_non_empty("BROWSER") ?? match std.os.target() {
+        .Windows => "rundll32.exe",
+        .MacOs => "open",
+        _ => "xdg-open",
+    }
+    let cmd = std.sys.command(program)
+    if program == "rundll32.exe" { cmd.args.push("url.dll,FileProtocolHandler") }
+    cmd.args.push(url.clone())
+    if verbose { say_err("> $program $url") }
+    let ok = try { std.sys.Process.run_status(cmd)?.status == .Code(0) } catch { std.sys.IoError { .. } => false }
+    if !ok { fail failure("Could not open a browser. URL: $url") }
+    say("Opened $url\n")?
+}

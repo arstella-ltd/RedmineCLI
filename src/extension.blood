@@ -1,0 +1,72 @@
+/// 知らないコマンド名を `redmine-<name>` という外部プログラムとして起動する。
+namespace redmine
+
+pub fn valid_extension_name(name: str) -> bool {
+    !name.starts_with("-") && is_word(name, "-_")
+}
+
+priv fn extensions_dir() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        return std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? "", "redmine\\extensions")
+    }
+    std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/redmine/extensions")
+}
+
+/// 利用者の拡張フォルダー、`redmine` のあるフォルダー、`PATH` の順に探す。
+priv fn find_extension(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let program = "redmine-$name"
+    let own = try { std.path.parent(std.sys.Process.self_path()?)? } catch { _ => "" }
+    for dir in [extensions_dir(), own] {
+        if dir.is_empty() { continue }
+        if std.sys.which(std.path.join(dir, program), .BinaryOnly) is .Some(path) { return .Some(path) }
+        if std.os.target() is .Windows { refuse_script(std.path.join(dir, program))? }
+    }
+    if std.sys.which(program, .BinaryOnly) is .Some(path) { return .Some(path) }
+    if std.sys.which(program, .AllowScripts) is .Some(path) { fail failure(script_message(path)) }
+    .None
+}
+
+priv fn refuse_script(base: str) needs { std.sys.Fs } fails { Failure } {
+    for ext in [".cmd", ".bat"] {
+        if std.sys.Fs.exists("$base$ext") ?? false { fail failure(script_message("$base$ext")) }
+    }
+}
+
+priv fn script_message(path: str) -> str { "'$path' is a batch file. Blood cannot pass arguments to batch files safely; provide an .exe extension instead." }
+
+/// 拡張の終了コードを返す。拡張が見つからなければ `.None`。
+pub fn run_extension(name: str, args: [str]) -> Option<u8> needs { App } fails { Failure } {
+    if !valid_extension_name(name) { return .None }
+    let .Some(path) = find_extension(name)? else { return .None }
+    let config = load_config()?
+    let vars: Vec<(str, str)> = [
+        ("REDMINE_CONFIG_DIR", config_dir()?), ("REDMINE_TIME_FORMAT", config.time_format.clone()), ("REDMINE_OUTPUT_FORMAT", config.output_format.clone()),
+    ]
+    if find_target(config)? is .Some(p) {
+        vars.push(("REDMINE_URL", p.url.clone()))
+        vars.push(("REDMINE_USER", p.user_name.clone()))
+        vars.push(("REDMINE_PROJECT", p.default_project.clone()))
+        // キーが読めなくても、キーの要らない拡張は動けるように起動する。
+        try { vars.push(("REDMINE_API_KEY", find_key(p)?.value)) } catch {
+            Failure { message, .. } => say_err("Warning: REDMINE_API_KEY is not passed to the extension: $message"),
+        }
+    }
+    try {
+        let env = std.sys.Env.snapshot()
+        for v in vars { env = std.sys.EnvMap.set(move env, v.0, v.1)? }
+        let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str(path))]
+        for x in args { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(x))) }
+        // 引数は 1 語ずつ渡す。文字列へつなげて引用符を付け直すことはしない。
+        let cmd = std.sys.RawCommand.new(move argv)
+        cmd.env = .Some(env)
+        let exit = std.sys.run_raw_inherit(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+        match exit {
+            .Code { code } => .Some(code),
+            .Signal { number } => .Some(128 | number),
+            .Unknown => .Some(1),
+        }
+    } catch {
+        std.sys.IoError { path: p, kind } => fail failure("Could not run the extension: ${io_message(std.sys.IoError { path: p, kind })}"),
+        std.Malformed { .. } => fail failure("Could not pass the environment to the extension"),
+    }
+}

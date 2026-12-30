@@ -1,0 +1,189 @@
+/// `auth login`、`auth status`、`auth logout` と `config`。
+namespace redmine
+
+priv const KEY_LIMIT: u64 = 4096
+
+/// 標準入力から 1 行を読む。端末が行を編集するので、入力の途中は見えない。
+priv fn read_line() -> str needs { std.sys.Stdio } fails { Failure } {
+    let buf = std.bytes.Bytes.new()
+    while buf.len() < KEY_LIMIT && (buf.is_empty() || buf.view_of()[buf.len() - 1] != '\n') {
+        let n = try { std.sys.Stdio.read_in(mut buf)? } catch { e => fail failure(io_message(e)) }
+        if n == 0 { break }
+    }
+    utf8(buf)?.trim().clone()
+}
+
+priv fn utf8(buf: std.bytes.Bytes) -> str fails { Failure } {
+    try { buf.to_str()? } catch { std.Malformed { .. } => fail failure("The input is not valid UTF-8") }
+}
+
+/// 画面に出さずに 1 行を読む。
+priv fn read_hidden(prompt: str) -> str needs { std.sys.Stdio, std.sys.Tty } fails { Failure } {
+    let buf = try { std.sys.Tty.prompt_no_echo(prompt, KEY_LIMIT)? } catch {
+        // Ctrl-C と Ctrl-D。
+        std.sys.IoError { kind: .Other { .. } | .UnexpectedEof, .. } => fail failure("Login cancelled"),
+        e => fail failure("Cannot read the API key from the terminal: ${io_message(e)}. Use --with-token instead."),
+    }
+    utf8(buf)?.trim().clone()
+}
+
+pub fn auth_login(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let config = load_config()?
+    let name = a.text("profile")
+    if name.is_empty() { name = if config.current_profile.is_empty() { "default" } else { config.current_profile.clone() } }
+    if !is_word(name, "-_.") { fail failure("Invalid profile name '$name'. Use letters, digits, '-', '_' and '.'.") }
+    let old = find_profile(config, name)
+    let interactive = std.sys.Stdio.is_tty(0) && !a.has("with-token")
+
+    let url_text = a.text("url")
+    if url_text.is_empty() {
+        let known = match old { .Some(p) => p.url.clone(), .None => "" }
+        if interactive {
+            let hint = if known.is_empty() { "" } else { " [$known]" }
+            try { std.sys.Stdio.write_err_bytes("Redmine URL$hint: ")? } catch { _ => () }
+            url_text = read_line()?
+        }
+        if url_text.is_empty() { url_text = known }
+        if url_text.is_empty() { fail failure("--url is required") }
+    }
+    let url = normalize_url(url_text)?
+    if url.starts_with("http://") && !url.starts_with("http://localhost") && !url.starts_with("http://127.") {
+        say_err("Warning: $url is not encrypted. The API key will be sent in plain text.")
+    }
+
+    let key = if a.has("with-token") {
+        let buf = try { std.sys.Stdio.read_all_bytes(KEY_LIMIT)? } catch { e => fail failure("Cannot read the API key from standard input: ${io_message(e)}") }
+        utf8(buf)?.trim().clone()
+    } else if interactive {
+        read_hidden("API key (input hidden): ")?
+    } else {
+        fail failure("Standard input is not a terminal. Pipe the API key in and pass --with-token.")
+    }
+    if key.is_empty() { fail failure("The API key is empty") }
+    Secrets.hide(key)
+
+    let profile = Profile { name: name.clone(), url, auth_storage: if a.has("insecure-storage") { "file" } else { "keyring" } }
+    if old is .Some(p) { profile.default_project = p.default_project.clone() }
+    // 保存する前に、入力されたキーそのものでサーバーへ接続して確かめる。
+    let session = Session { config: config.clone(), profile: profile.clone(), key: ApiKey { value: key.clone(), source: "input" }, verbose }
+    let user = current_user(session)?
+    profile.user_name = user.login.clone()
+
+    let moved = match old { .Some(p) => p.auth_storage != profile.auth_storage || p.url != profile.url, .None => true }
+    store_key(profile, key)?
+    config.current_profile = name.clone()
+    put_profile(mut config, profile.clone())
+    try { save_config(config)? } catch {
+        e => {
+            // config.yml は前のままなので、どこからも指されない新しいキーを消す。前のキーはまだ使える。
+            if moved { discard_key(profile, "new") }
+            fail e
+        }
+    }
+    // 保存先か URL を変えたときは、前の場所に残るキーを消す。
+    if moved && old is .Some(p) { discard_key(p, "previous") }
+
+    let place = if profile.auth_storage == "file" { "credentials.yml (plain text)" } else { "the OS keyring" }
+    say("✓ Logged in to ${profile.url} as ${clean(user.display_name(), false)} (${clean(user.login, false)})\n✓ API key saved in $place for profile '$name'\n")?
+    if !(std.sys.Env.var_non_empty("REDMINE_API_KEY") is .None) {
+        say_err("Note: REDMINE_API_KEY is set and takes precedence over the saved key.")
+    }
+}
+
+priv fn discard_key(p: Profile, which: str) needs { App } {
+    let _ = try { forget_key(p, p.auth_storage)? } catch {
+        Failure { message, .. } => { say_err("Warning: the $which API key could not be removed: $message"); false }
+    }
+}
+
+pub fn auth_status(verbose: bool) needs { App } fails { Failure } {
+    let config = load_config()?
+    let p = target_profile(config)?
+    say("Profile:     ${p.name}\nURL:         ${p.url}\n")?
+    let key = find_key(p)?
+    let source = match key.source { "env" => "env (REDMINE_API_KEY)", "file" => "file (credentials.yml, plain text)", _ => "keyring" }
+    say("Auth source: $source\n")?
+    let user = current_user(Session { config, profile: p, key, verbose })?
+    say("User:        ${clean(user.display_name(), false)} (${clean(user.login, false)})\nConnection:  ✓ OK\n")?
+}
+
+pub fn auth_logout(a: Args) needs { App } fails { Failure } {
+    let config = load_config()?
+    let name = if a.has("profile") { a.text("profile") } else { config.current_profile.clone() }
+    let .Some(p) = find_profile(config, name) else { fail failure("Profile '$name' not found.") }
+    // 保存先を変えたときの消し残しも片づけるため、使っていないほうも調べる。
+    let removed = forget_key(p, "file")?
+    if p.auth_storage == "keyring" { removed = forget_key(p, "keyring")? || removed }
+    say(if removed { "✓ Removed the API key of profile '$name'\n" } else { "No API key was stored for profile '$name'\n" })?
+}
+
+// config --------------------------------------------------------------------
+
+pub fn config_keys() -> Vec<(str, str)> {
+    [
+        ("current_profile", "Active profile"),
+        ("time_format", "relative, absolute, or utc"),
+        ("output_format", "table or json"),
+        ("page_size", "Default --limit of issue list (1-100)"),
+        ("default_project", "Default project of the active profile"),
+    ]
+}
+
+/// C# 版の鍵の名前も受け付ける。
+priv fn config_key(name: str) -> str fails { Failure } {
+    let key = match name { "time.format" => "time_format", "defaultformat" => "output_format", "pagesize" => "page_size", "active_profile" => "current_profile", _ => name.clone() }
+    let all: Vec<str> = []
+    for k in config_keys() {
+        if k.0 == key { return key }
+        all.push(k.0.clone())
+    }
+    fail failure("Unknown configuration key '$name'. Available keys: ${std.text.join(all, ", ")}")
+}
+
+priv fn config_value(c: Config, key: str) -> str {
+    match key {
+        "current_profile" => c.current_profile.clone(),
+        "time_format" => c.time_format.clone(),
+        "output_format" => c.output_format.clone(),
+        "page_size" => "${c.page_size}",
+        _ => match find_profile(c, c.current_profile) { .Some(p) => p.default_project.clone(), .None => "" },
+    }
+}
+
+pub fn config_get(a: Args) needs { App } fails { Failure } {
+    let key = config_key(a.operands[0])?
+    say("${config_value(load_config()?, key)}\n")?
+}
+
+pub fn config_list() needs { App } fails { Failure } {
+    let c = load_config()?
+    let out = ""
+    for k in config_keys() { out.push("${k.0}=${config_value(c, k.0)}\n") }
+    say(out)?
+}
+
+priv fn one_of(key: str, value: str, choices: Vec<str>) fails { Failure } {
+    if !choices.contains(value) { fail failure("Invalid value '$value' for $key. Use one of: ${std.text.join(choices, ", ")}") }
+}
+
+pub fn config_set(a: Args) needs { App } fails { Failure } {
+    let c = load_config()?
+    let key = config_key(a.operands[0])?
+    let value = a.operands[1].clone()
+    match key {
+        "current_profile" => {
+            if find_profile(c, value) is .None { fail failure("Profile '$value' not found.") }
+            c.current_profile = value.clone()
+        }
+        "time_format" => { one_of(key, value, ["relative", "absolute", "utc"])?; c.time_format = value.clone() }
+        "output_format" => { one_of(key, value, ["table", "json"])?; c.output_format = value.clone() }
+        "page_size" => { c.page_size = parse_page_size(value)? }
+        _ => {
+            let .Some(p) = find_profile(c, c.current_profile) else { fail failure("No active profile is configured. Run 'redmine auth login' first.") }
+            p.default_project = value.clone()
+            put_profile(mut c, move p)
+        }
+    }
+    save_config(c)?
+    say("✓ $key = $value\n")?
+}

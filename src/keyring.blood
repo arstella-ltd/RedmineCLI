@@ -1,0 +1,118 @@
+/// OS のキーリング。Windows は資格情報マネージャー、macOS は `security`、Linux は `secret-tool` を使う。
+/// 秘密の値はコマンドライン引数に載せず、FFI か標準入力で渡す。
+namespace redmine
+
+pub const KEYRING_SERVICE: str = "redmine-cli"
+
+pub struct KeyringError { message: str }
+
+pub service Keyring {
+    /// `account` の秘密の値を書き込む (既にあれば上書き)。
+    fn store(account: str, secret: str) fails { KeyringError }
+    /// 登録が無ければ `.None`。
+    fn load(account: str) -> Option<str> fails { KeyringError }
+    /// 消したら `true`、元から無ければ `false`。
+    fn remove(account: str) -> bool fails { KeyringError }
+    /// `path` をいまのユーザーだけが読める状態にする。
+    fn protect(path: str) fails { KeyringError }
+}
+
+priv fn secret_text(bytes: [u8]) -> str fails { KeyringError } {
+    try { std.text.from_utf8_slice(bytes)? } catch {
+        std.Malformed { .. } => fail KeyringError { message: "The stored API key is not valid UTF-8 text" },
+    }
+}
+
+/// Windows の資格情報マネージャー。
+pub layer WindowsKeyring: Keyring needs { redmine.win32.Advapi, redmine.win32.Kernel } {
+    fn store(account: str, secret: str) fails { KeyringError } {
+        try { redmine.win32.cred_write("$KEYRING_SERVICE:$account", account, secret)? } catch {
+            redmine.win32.Win32Error { code } => fail KeyringError { message: "Windows Credential Manager refused to save the API key (error $code)" },
+        }
+    }
+    fn load(account: str) -> Option<str> fails { KeyringError } {
+        let found = try { redmine.win32.cred_read("$KEYRING_SERVICE:$account")? } catch {
+            redmine.win32.Win32Error { code } => fail KeyringError { message: "Windows Credential Manager could not be read (error $code)" },
+        }
+        match found {
+            .Some(bytes) => .Some(secret_text(bytes)?),
+            .None => .None,
+        }
+    }
+    fn remove(account: str) -> bool fails { KeyringError } {
+        try { redmine.win32.cred_delete("$KEYRING_SERVICE:$account")? } catch {
+            redmine.win32.Win32Error { code } => fail KeyringError { message: "Windows Credential Manager could not delete the API key (error $code)" },
+        }
+    }
+    fn protect(path: str) fails { KeyringError } {
+        try { redmine.win32.restrict_to_current_user(path)? } catch {
+            redmine.win32.Win32Error { code } => fail KeyringError { message: "Could not restrict access to $path (error $code)" },
+        }
+    }
+}
+
+/// macOS の `security` と Linux の `secret-tool`。
+pub layer UnixKeyring: Keyring needs { std.sys.Process } {
+    fn store(account: str, secret: str) fails { KeyringError } {
+        let r = if std.os.target() is .MacOs {
+            keyring_tool("security", ["-i"], "add-generic-password -U -s $KEYRING_SERVICE -a ${security_quote(account)} -w ${security_quote(secret)}\n")?
+        } else {
+            keyring_tool("secret-tool", ["store", "--label=RedmineCLI ($account)", "service", KEYRING_SERVICE.clone(), "username", account.clone()], secret)?
+        }
+        // `security -i` は中のコマンドが失敗しても 0 で終わるため、読み戻して確かめる。
+        if !r.ok || (std.os.target() is .MacOs && Keyring_load(account)? != .Some(secret.clone())) {
+            fail KeyringError { message: "The OS keyring refused to save the API key" }
+        }
+    }
+    fn load(account: str) -> Option<str> fails { KeyringError } { Keyring_load(account)? }
+    fn remove(account: str) -> bool fails { KeyringError } {
+        if Keyring_load(account)? is .None { return false }
+        let r = if std.os.target() is .MacOs {
+            keyring_tool("security", ["delete-generic-password", "-s", KEYRING_SERVICE.clone(), "-a", account.clone()], "")?
+        } else {
+            keyring_tool("secret-tool", ["clear", "service", KEYRING_SERVICE.clone(), "username", account.clone()], "")?
+        }
+        if !r.ok { fail KeyringError { message: "The OS keyring could not delete the API key" } }
+        true
+    }
+    /// 作成時のモード 0600 で足りる。
+    fn protect(_path: str) fails { KeyringError } { () }
+}
+
+priv struct ToolResult { ok: bool, stdout: str, stderr: str }
+
+/// macOS の `security -i` が読む二重引用符つきの語。
+pub fn security_quote(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        if c == '"' || c == '\\' { out.push("\\") }
+        out.push_char(c)
+    }
+    out.push("\"")
+    out
+}
+
+priv fn Keyring_load(account: str) -> Option<str> needs { std.sys.Process } fails { KeyringError } {
+    let r = if std.os.target() is .MacOs {
+        keyring_tool("security", ["find-generic-password", "-s", KEYRING_SERVICE.clone(), "-a", account.clone(), "-w"], "")?
+    } else {
+        keyring_tool("secret-tool", ["lookup", "service", KEYRING_SERVICE.clone(), "username", account.clone()], "")?
+    }
+    if r.ok && !r.stdout.is_empty() { return .Some(r.stdout.trim_end().clone()) }
+    // 登録が無いときは、secret-tool は何も書かずに 1 で終わり、security は決まった文を書く。
+    if r.stderr.trim().is_empty() || r.stderr.contains("could not be found") { return .None }
+    fail KeyringError { message: "The OS keyring is locked or unavailable: ${r.stderr.trim()}" }
+}
+
+priv fn keyring_tool(program: str, move args: Vec<str>, input: str) -> ToolResult needs { std.sys.Process } fails { KeyringError } {
+    try {
+        let cmd = std.sys.command(program)
+        cmd.args = args
+        let child = std.sys.spawn_stdin(cmd)?
+        child.write_all(input) ?? ()
+        let out = std.sys.PipeChild.close(move child)?
+        ToolResult { ok: out.status == .Code(0), stdout: out.stdout.clone(), stderr: out.stderr.clone() }
+    } catch {
+        std.sys.IoError { .. } => fail KeyringError { message: "The OS keyring tool '$program' is not available" },
+    }
+}

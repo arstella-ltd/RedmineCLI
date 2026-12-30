@@ -1,100 +1,23 @@
-# .NET
-bin/
-obj/
-*.user
-*.userosscache
-*.sln.docstates
-*.userprefs
+# ビルド成果物
+/redmine
+/redmine.exe
+/redmine.pdb
+/dist/
+
+# Blood の状態
+/.blood/
+
+
+# 検証用の一時ファイル
+/.tmp/
+
+# エディター
 .vs/
 .vscode/
 .idea/
-*.suo
-*.cache
-*.pidb
 *.swp
 *~
-
-# Serena cache and project files
-.serena/
-
-# Build results
-[Dd]ebug/
-[Dd]ebugPublic/
-[Rr]elease/
-[Rr]eleases/
-x64/
-x86/
-[Aa][Rr][Mm]/
-[Aa][Rr][Mm]64/
-bld/
-[Bb]in/
-[Oo]bj/
-[Ll]og/
-[Ll]ogs/
-
-# NuGet
-*.nupkg
-*.snupkg
-.nuget/
-project.lock.json
-project.fragment.lock.json
-artifacts/
-**/packages/*
-
-# Test Results
-TestResults/
-[Tt]est[Rr]esult*/
-[Bb]uild[Ll]og.*
-*.VisualState.xml
-TestResult.xml
-nunit-*.xml
-*.coverage
-*.coveragexml
-.coverage*
-coverage/
-coveragereport/
-
-# JetBrains Rider
-.idea/
-*.sln.iml
-
-# macOS
 .DS_Store
-.AppleDouble
-.LSOverride
 
-# Windows
-Thumbs.db
-Thumbs.db:encryptable
-ehthumbs.db
-ehthumbs_vista.db
-[Dd]esktop.ini
-
-# Local settings
-*.local.json
-local.settings.json
-
-# Configuration files (but not examples)
-config.yml
-\!config.example.yml
-
-# Logs
-*.log
-
-# Temporary files
-*.tmp
-*.temp
-
-# AOT build artifacts
-*.ilc.rsp
-*.pdb
-*.dbg
-
-# Root level binaries
-/redmine
-/redmine-example
-
-# Claude settings (local overrides)
-claude/settings.local.json
-EOF < /dev/null
-checksums.txt
+# Python
+__pycache__/

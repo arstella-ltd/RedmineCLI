@@ -1,0 +1,318 @@
+/// Redmine REST API の呼び出しと、応答の型。
+namespace redmine
+
+@derive(std.Json)
+pub struct Named { id: i64, name: str = "" }
+
+@derive(std.Json)
+pub struct JournalDetail { property: str = "", name: str = "", old_value: Option<str>, new_value: Option<str> }
+
+@derive(std.Json)
+pub struct Journal { id: i64, user: Option<Named>, notes: Option<str>, created_on: Option<str>, details: Vec<JournalDetail> = [] }
+
+@derive(std.Json)
+pub struct Attachment {
+    id: i64
+    filename: str
+    filesize: u64 = 0
+    content_type: Option<str>
+    description: Option<str>
+    author: Option<Named>
+    created_on: Option<str>
+}
+
+@derive(std.Json)
+pub struct Issue {
+    id: i64
+    subject: str = ""
+    description: Option<str>
+    project: Option<Named>
+    tracker: Option<Named>
+    status: Option<Named>
+    priority: Option<Named>
+    author: Option<Named>
+    assigned_to: Option<Named>
+    fixed_version: Option<Named>
+    due_date: Option<str>
+    done_ratio: Option<u64>
+    created_on: Option<str>
+    updated_on: Option<str>
+    journals: Vec<Journal> = []
+    attachments: Vec<Attachment> = []
+}
+
+@derive(std.Json)
+pub struct User {
+    id: i64
+    login: str = ""
+    firstname: str = ""
+    lastname: str = ""
+    mail: Option<str>
+    created_on: Option<str>
+}
+
+pub fn User.display_name(u: User) -> str { "${u.firstname} ${u.lastname}".trim().clone() }
+
+@derive(std.Json)
+pub struct Project { id: i64, name: str = "", identifier: str = "", description: Option<str>, created_on: Option<str> }
+
+@derive(std.Json)
+pub struct Status { id: i64, name: str = "", is_closed: bool = false, is_default: bool = false }
+
+@derive(std.Json)
+pub struct ProjectVersion { id: i64, name: str = "", status: Option<str>, due_date: Option<str> }
+
+@derive(std.Json)
+priv struct ErrorBody { errors: Vec<str> = [] }
+
+@derive(std.Json)
+priv struct UserBody { user: User }
+
+/// 1 回のコマンドが使う接続先と認証。
+pub struct Session { config: Config, profile: Profile, key: ApiKey, verbose: bool }
+
+pub fn open_session(verbose: bool) -> Session needs { App } fails { Failure } {
+    let config = load_config()?
+    let profile = target_profile(config)?
+    let key = find_key(profile)?
+    Session { config, profile, key, verbose }
+}
+
+/// 問い合わせ文字列へ `key=value` を足す。値が空なら何もしない。
+pub fn param(mut query: str, key: str, value: str) {
+    if value.is_empty() { return }
+    if !query.is_empty() { query.push("&") }
+    std.url.push_query(mut query, key, value, .Percent)
+}
+
+pub fn endpoint(path: str, query: str) -> str { if query.is_empty() { path.clone() } else { "$path?$query" } }
+
+/// 1 往復する。`trusted` のときだけ API キーを付ける。`base` は接続の失敗を伝える文に使う接続先。
+priv fn exchange(s: Session, move req: http.ClientRequest, base: str, trusted: bool) -> http.ClientResponse needs { App } fails { Failure } {
+    let method = std.text.show(req.method)
+    let url = req.url.clone()
+    // API キーのヘッダーは、詳細表示でも決して書かない。
+    if s.verbose { say_err("> $method $url") }
+    let started = std.time.Timer.start()
+    let res = try {
+        if trusted { req = req.with_header("X-Redmine-API-Key", s.key.value)? }
+        http.Client.execute(req.with_header("User-Agent", "RedmineCLI/$VERSION")?)?
+    } catch {
+        http.ClientError.Request { kind, .. } => fail failure(connect_message(kind, base)),
+        http.ClientError.Response { kind, .. } => fail failure("Invalid response from the server: ${std.text.show(kind)}"),
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken =>
+            fail failure("The API key contains characters that cannot be sent in an HTTP header"),
+    }
+    if s.verbose { say_err("< ${res.status} (${res.bytes().len()} bytes, ${started.elapsed_ms()} ms)") }
+    res
+}
+
+/// JSON API の要求を送る。転送には従わない。転送された PUT や POST は、更新されないまま成功に見えることがある。
+pub fn send(s: Session, move req: http.ClientRequest) -> http.ClientResponse needs { App } fails { Failure } {
+    let res = exchange(s, move req, s.profile.url, true)?
+    if res.is_ok() { return res }
+    fail Failure { message: status_message(res), http_status: res.status }
+}
+
+/// ダウンロードで従う転送の上限。
+priv const MAX_REDIRECTS: u64 = 5
+
+/// ファイルを `path` から読む。オブジェクトストレージなどへの転送に従うが、API キーは設定済みの URL と同じオリジンにだけ送る。
+pub fn download(s: Session, path: str, max_bytes: u64) -> Vec<u8> needs { App } fails { Failure } {
+    let url = parse_http_url("${s.profile.url}/$path")?
+    let home = url.clone()
+    for _hop in 0..MAX_REDIRECTS + 1 {
+        let trusted = http.same_origin(home, url)
+        let base = if trusted { s.profile.url.clone() } else { http.origin(url) }
+        let req = http.ClientRequest.get(http.url_text(url)).with_max_response_bytes(max_bytes).with_timeout(http.ClientTimeout.streaming())
+        let res = exchange(s, move req, base, trusted)?
+        if res.is_ok() { return res.bytes().to_vec() }
+        let location = res.header("Location") ?? ""
+        if !http.is_redirect(res.status) || location.is_empty() {
+            // 転送先の 401 や 403 は、API キーや Redmine の権限の問題ではない。
+            fail Failure { message: if trusted { status_message(res) } else { "The download from $base failed with HTTP ${res.status}" }, http_status: res.status }
+        }
+        url = redirect_target(url, location, s.key.value)?
+    }
+    fail failure("The download was redirected more than $MAX_REDIRECTS times")
+}
+
+pub fn parse_http_url(text: str) -> http.Url fails { Failure } {
+    try { http.parse_url(text)? } catch { http.BadUrl { .. } => fail failure("Invalid URL: '${clean(text, false)}'") }
+}
+
+/// 転送先の URL を決める。API キーを含む URL と、HTTPS から HTTP への転送は拒む。
+pub fn redirect_target(from: http.Url, location: str, key: str) -> http.Url fails { Failure } {
+    let next = try { http.resolve_location(from, location)? } catch {
+        _ => fail failure("The server redirected the download to an invalid URL"),
+    }
+    let text = http.url_text(next)
+    // `%61` のように一部だけ符号化したキーや、ホスト名で小文字になったキーも見つける。
+    let decoded = ""
+    std.enc.push_percent_decode_lossy(mut decoded, text)
+    let needle = std.text.ascii_lower_str(key)
+    if !key.is_empty() && (std.text.ascii_lower_str(text).contains(needle) || std.text.ascii_lower_str(decoded).contains(needle)) {
+        fail failure("The server redirected the download to a URL that contains the API key. The redirect was not followed.")
+    }
+    if from.scheme is .Https && next.scheme is .Http {
+        fail failure("The server redirected the download from HTTPS to HTTP (${http.origin(next)}). The redirect was not followed.")
+    }
+    next
+}
+
+priv fn connect_message(kind: http.RequestError, base: str) -> str {
+    match kind {
+        .Dns { host, .. } => "Cannot resolve host '$host'. Check the Redmine URL and your network connection.",
+        .Connect { .. } => "Cannot connect to $base. Check the Redmine URL and your network connection.",
+        .Timeout { .. } => "The request to $base timed out",
+        .Tls { kind: .Handshake, detail } => "TLS connection to $base failed: $detail. The server must support TLS 1.3.",
+        .Tls { detail, .. } => "TLS connection to $base failed: $detail",
+        _ => "The request to $base failed: ${std.text.show(kind)}",
+    }
+}
+
+pub fn status_message(res: http.ClientResponse) -> str {
+    let detail = ""
+    let body = try { std.json.decode_bytes<ErrorBody>(res.bytes())? } catch { _ => ErrorBody {} }
+    for e in body.errors {
+        detail.push(if detail.is_empty() { ": " } else { "; " })
+        detail.push(clean(e, false))
+    }
+    let status = res.status
+    if status == 401 { return "Authentication failed. Check the API key or run 'redmine auth login'$detail" }
+    if status == 403 { return "Access denied. Check the permissions of your account$detail" }
+    if status == 404 { return "Not found$detail" }
+    if status == 422 { return "The server rejected the data$detail" }
+    if status == 429 { return "API rate limit exceeded. Wait a while and try again" }
+    if status >= 300 && status < 400 {
+        return "The server redirected to ${clean(res.header("Location") ?? "another address", false)}. Run 'redmine auth login' with the final URL"
+    }
+    "The server returned HTTP $status$detail"
+}
+
+pub fn get(s: Session, path: str) -> str needs { App } fails { Failure } {
+    body_text(send(s, http.ClientRequest.get("${s.profile.url}/$path"))?)?
+}
+
+pub fn post(s: Session, path: str, body: str) -> str needs { App } fails { Failure } {
+    body_text(send(s, http.ClientRequest.post("${s.profile.url}/$path").with_json_body(body))?)?
+}
+
+pub fn put(s: Session, path: str, body: str) needs { App } fails { Failure } {
+    let _ = send(s, http.ClientRequest.put("${s.profile.url}/$path").with_json_body(body))?
+}
+
+priv fn body_text(res: http.ClientResponse) -> str fails { Failure } {
+    try { std.text.from_utf8_slice(res.bytes())? } catch { std.Malformed { .. } => fail failure("The server returned a response that is not UTF-8") }
+}
+
+pub fn decode<T: std.Json>(text: str) -> T fails { Failure } {
+    try { std.json.decode<T>(text)? } catch {
+        e => fail failure("Unexpected response from the server: ${e.format()}"),
+    }
+}
+
+/// 応答の `{"key": <値>}` から、値だけを JSON のまま取り出す。
+pub fn unwrap_json(text: str, key: str) -> str fails { Failure } {
+    let doc = try { std.json.Value.parse(text)? } catch { _ => fail failure("The server returned invalid JSON") }
+    let .Some(v) = doc.get_view(key) else { fail failure("Unexpected response from the server: '$key' is missing") }
+    v.encode()
+}
+
+/// 一覧の要素を JSON のまま集める。`total_count` を返す API は、`limit` に届くまで 100 件ずつ読み進める。
+pub fn get_list(s: Session, path: str, key: str, query: str, offset: u64, limit: u64) -> Vec<str> needs { App } fails { Failure } {
+    let out: Vec<str> = []
+    while out.len() < limit {
+        let page = query.clone()
+        param(mut page, "limit", "${std.num.min(limit - out.len(), 100)}")
+        param(mut page, "offset", "${offset + out.len()}")
+        let text = get(s, endpoint(path, page))?
+        let doc = try { std.json.Value.parse(text)? } catch { _ => fail failure("The server returned invalid JSON") }
+        let .Some(items) = doc.get_view(key) else { fail failure("Unexpected response from the server: '$key' is missing") }
+        let n = items.len()
+        for i in 0..n {
+            if out.len() < limit && items.at_view(i) is .Some(item) { out.push(item.encode()) }
+        }
+        let total: u64 = match doc.get_view("total_count") {
+            .Some(v) => v.as_u64() ?? 0,
+            .None => 0,
+        }
+        if n == 0 || offset + out.len() >= total { break }
+    }
+    out
+}
+
+pub const EVERYTHING: u64 = 10_000
+
+pub fn decode_all<T: std.Json>(items: Vec<str>) -> Vec<T> fails { Failure } {
+    let out: Vec<T> = []
+    for item in items { out.push(decode<T>(item)?) }
+    out
+}
+
+pub fn current_user(s: Session) -> User needs { App } fails { Failure } {
+    decode<UserBody>(get(s, "users/current.json")?)?.user
+}
+
+// 名前から ID への変換 ------------------------------------------------------
+
+/// `@me`、数値、ログイン名、氏名のどれかを利用者の ID へ変える。
+pub fn resolve_user(s: Session, text: str) -> str needs { App } fails { Failure } {
+    if text == "@me" { return "${current_user(s)?.id}" }
+    if is_number(text) { return text.clone() }
+    let items = try { get_list(s, "users.json", "users", "", 0, EVERYTHING)? } catch {
+        Failure { http_status: 403, .. } => fail failure("Looking up users by name needs administrator rights. Use a numeric user ID or @me."),
+        e => fail e,
+    }
+    for u in decode_all<User>(items)? {
+        if same(u.login, text) || same(u.display_name(), text) || same("${u.lastname} ${u.firstname}", text) || same("${u.firstname}${u.lastname}", text) || same("${u.lastname}${u.firstname}", text) {
+            return "${u.id}"
+        }
+    }
+    fail failure("User '$text' not found.")
+}
+
+pub fn same(a: str, b: str) -> bool { std.text.eq_fold(a, b) }
+
+pub fn resolve_project(s: Session, text: str) -> str needs { App } fails { Failure } {
+    if is_number(text) { return text.clone() }
+    for p in decode_all<Project>(get_list(s, "projects.json", "projects", "", 0, EVERYTHING)?)? {
+        if same(p.identifier, text) || same(p.name, text) { return "${p.id}" }
+    }
+    fail failure("Project '$text' not found.")
+}
+
+pub fn statuses(s: Session) -> Vec<Status> needs { App } fails { Failure } {
+    decode_all<Status>(get_list(s, "issue_statuses.json", "issue_statuses", "", 0, EVERYTHING)?)?
+}
+
+pub fn resolve_status(s: Session, text: str) -> str needs { App } fails { Failure } {
+    for x in statuses(s)? {
+        if "${x.id}" == text || same(x.name, text) { return "${x.id}" }
+    }
+    fail failure("Status '$text' not found.")
+}
+
+/// 数値はそのまま使い、名前なら一覧 `path` から探す。
+pub fn resolve_named(s: Session, path: str, key: str, what: str, text: str) -> str needs { App } fails { Failure } {
+    if is_number(text) { return text.clone() }
+    for x in decode_all<Named>(get_list(s, path, key, "", 0, EVERYTHING)?)? {
+        if same(x.name, text) { return "${x.id}" }
+    }
+    fail failure("$what '$text' not found.")
+}
+
+pub fn resolve_priority(s: Session, text: str) -> str needs { App } fails { Failure } {
+    resolve_named(s, "enumerations/issue_priorities.json", "issue_priorities", "Priority", text)?
+}
+
+pub fn resolve_tracker(s: Session, text: str) -> str needs { App } fails { Failure } {
+    resolve_named(s, "trackers.json", "trackers", "Tracker", text)?
+}
+
+/// 版の名前はプロジェクトの中でだけ一意なので、名前で指すときはプロジェクトが要る。
+pub fn resolve_version(s: Session, project_id: str, text: str) -> str needs { App } fails { Failure } {
+    if is_number(text) { return text.clone() }
+    if project_id.is_empty() { fail failure("--version by name needs --project. Specify a project or use a numeric version ID.") }
+    resolve_named(s, "projects/$project_id/versions.json", "versions", "Version", text)?
+}

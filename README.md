@@ -1,259 +1,153 @@
-# RedmineCLI
+# RedmineCLI（Blood 版）
 
-Redmineチケットをコマンドラインから管理するための、GitHub CLI (`gh`) ライクなツールです。
+Redmine のチケットをコマンドラインから操作する、GitHub CLI（`gh`）風のツールです。実行ファイル名は `redmine` です。
+C# 版を [Blood](https://github.com/anomalyco/blood) 0.0.26 で書き直しました。
 
-## 特徴
-
-- 🚀 **高速起動**: Native AOTコンパイルにより100ms以下での起動を実現
-- 🎯 **シンプルな操作**: `gh`コマンドと同様の直感的なコマンド体系
-- 🌍 **クロスプラットフォーム**: Windows、macOS、Linux対応
-- 🔒 **セキュア**: APIキーによる安全な認証
-- 📦 **軽量**: 10MB以下の単一実行ファイル（.NETランタイム不要）
-- 🖼️ **画像表示**: Sixelプロトコル対応ターミナルでの画像インライン表示
-
-## インストール
-
-### Homebrew (macOS/Linux)
-
-```bash
-brew tap arstella-ltd/homebrew-tap
-brew install redmine
-```
-
-### Scoop (Windows)
-
-```bash
-# Scoopバケットを追加
-scoop bucket add arstella https://github.com/arstella-ltd/scoop-bucket
-
-# RedmineCLIをインストール
-scoop install redmine
-```
-
-### mise
-
-[mise](https://mise.jdx.dev/)はasdfプラグインと互換性のある高速なランタイムバージョン管理ツールです。
-
-```bash
-# プラグインを追加してインストール
-mise plugin add redmine https://github.com/arstella-ltd/asdf-redmine.git
-mise install redmine@latest
-mise use -g redmine@latest
-
-# または.mise.tomlに記載
-[tools]
-redmine = "latest"
-```
-
-### バイナリから
-
-各プラットフォーム向けのバイナリをダウンロードして、パスの通った場所に配置してください。
-
-```bash
-# Linux/macOS
-chmod +x redmine
-sudo mv redmine /usr/local/bin/
-
-# Windows
-# redmine.exe をパスの通ったフォルダに配置
-```
-
-### ソースからビルド
-
-```bash
-git clone https://github.com/yourname/RedmineCLI.git
-cd RedmineCLI
-dotnet publish -c Release -r <RID> -p:PublishAot=true -p:StripSymbols=true
-```
-
-RID (Runtime Identifier)
-- Windows: `win-x64`
-- macOS: `osx-x64` または `osx-arm64`
-- Linux: `linux-x64` または `linux-arm64`
+> **警告: 評価用です。本番環境では使わないでください。**
+>
+> - Blood はプレアルファ版で、言語と標準ライブラリは予告なく変わります。
+> - HTTPS に使う `pkg/tls` と暗号の実装は純 Blood 製で、**第三者の監査を受けていません**。開発元も本番環境で使わないよう求めています。
+>   API キーと通信内容の安全性は保証できません。
+> - TLS は 1.3 だけに対応します。TLS 1.2 までのサーバーには接続できません。
 
 ## 使い方
 
 ### 認証
 
 ```bash
-# Redmineサーバーに接続
-redmine auth login
-
-# 接続状態を確認
+redmine auth login --url https://redmine.example.com          # API キーを画面に出さずに尋ねる
+printf '%s' "$KEY" | redmine auth login --url https://example.com/redmine --with-token
 redmine auth status
-
-# ログアウト
 redmine auth logout
 ```
 
-### チケット管理
+API キーは、サーバーへの接続（`GET /users/current.json`）に成功したときだけ保存します。
+コマンドライン引数で渡す方法は、プロセス一覧やシェルの履歴に残るため用意していません。
 
-```bash
-# チケット一覧を表示（デフォルト：自分に割り当てられたもの）
-redmine issue list
+API キーは次の順で探します。見つからなければ終了コード 1 で終わり、別の保存先へは切り替えません。
 
-# 特定のステータスでフィルタ
-redmine issue list --status=open
-
-# プロジェクトでフィルタ（プロジェクト名、識別子、IDが使用可能）
-redmine issue list --project "管理"
-redmine issue list -p my-project
-
-# 優先度でフィルタ（優先度名またはIDが使用可能）
-redmine issue list --priority "高"
-redmine issue list --priority 5
-
-# キーワードでチケットを検索
-redmine issue list --search "会議"
-redmine issue list -q "バグ修正"
-
-# 複合検索（検索と他のフィルターの組み合わせ）
-redmine issue list --search "会議" --status open --assignee @me --project "開発"
-
-# 複数のフィルターを組み合わせ
-redmine issue list --status open --priority "高" --assignee @me
-
-# チケットの詳細を表示
-redmine issue view 12345
-
-# チケットの詳細を表示（全てのコメントを表示）
-redmine issue view 12345 --comments
-# または
-redmine issue view 12345 -c
-
-# 新しいチケットを作成
-redmine issue create
-
-# チケットを更新
-redmine issue edit 12345 --status=closed
-
-# チケットのタイトルを更新
-redmine issue edit 12345 --title "新しいタイトル"
-redmine issue edit 12345 -t "新しいタイトル"
-
-# チケットの説明を更新
-redmine issue edit 12345 --description "新しい説明文"
-redmine issue edit 12345 -d "新しい説明文"
-
-# ファイルから説明を読み込んで更新
-redmine issue edit 12345 --description-file description.md
-redmine issue edit 12345 -D description.md
-
-# 標準入力から説明を読み込んで更新
-echo "新しい説明文" | redmine issue edit 12345 -D -
-
-# 複数のフィールドを同時に更新
-redmine issue edit 12345 --status=resolved --add-assignee=@me --description "問題を解決しました"
-
-# 担当者を設定
-redmine issue edit 12345 --add-assignee=@me
-redmine issue edit 12345 --add-assignee=john.doe
-
-# 担当者を削除
-redmine issue edit 12345 --remove-assignee
-
-# コメントを追加
-redmine issue comment 12345 --message "作業を開始しました"
-redmine issue comment 12345 -m "確認しました"
-
-# チケットの説明欄を更新（コメント追加なし）
-redmine issue comment 12345 --description "更新された説明文"
-redmine issue comment 12345 -d "更新された説明文"
-
-# ファイルから説明欄を読み込んで更新
-redmine issue comment 12345 --description-file description.md
-redmine issue comment 12345 -D description.md
-
-# 標準入力から説明欄を読み込んで更新
-echo "新しい説明" | redmine issue comment 12345 --description-file -
-cat description.md | redmine issue comment 12345 -D -
-
-# コメント追加と説明欄更新を同時に実行
-redmine issue comment 12345 -m "説明を更新しました" --description "新しい説明文"
+```text
+REDMINE_API_KEY（環境変数。保存はしない）
+   └─ 無ければ、プロファイルの auth_storage に従う
+        ├─ keyring（既定）… OS のキーリング
+        └─ file ………………… credentials.yml（平文。--insecure-storage を付けてログインしたときだけ）
 ```
 
-### 優先度管理
+`REDMINE_API_KEY` と一緒に `REDMINE_URL` を指定すると、プロファイルの代わりにその URL へ接続します。
+`REDMINE_URL` だけを指定しても無視します。保存済みの API キーを別のサーバーへ送らないためです。
+
+保存した API キーは、確かめたサーバーの URL に結び付けます。`config.yml` の URL だけを書き換えると、キーは使われず `auth login` を求めます。
+
+| OS | キーリング | 呼び方 | 確認状況 |
+| --- | --- | --- | --- |
+| Windows | 資格情報マネージャー | `advapi32` の FFI | E2E テスト済み |
+| macOS | キーチェーン | `security -i` の標準入力 | 未検証 |
+| Linux | Secret Service | `secret-tool` の標準入力 | 未検証（`libsecret-tools` が必要） |
+
+キーリングが使えないときは、`--insecure-storage` か `REDMINE_API_KEY` を案内して失敗します。平文へ自動で切り替えることはありません。
+
+### チケット
 
 ```bash
-# 優先度一覧を表示
+redmine issue list                                  # 未完了のチケット
+redmine issue list -a @me -s open --sort priority:desc
+redmine issue list --search "ログイン" --project web --json
+redmine issue view 123 --comments
+redmine issue view 123 --image                      # 添付画像を Sixel で表示
+redmine issue create --project web --subject "件名" --assignee @me
+redmine issue edit 123 --status "In Progress" --done-ratio 50 --notes "着手"
+redmine issue edit 123 --assignee ""                # 担当者を外す
+redmine issue comment 123 -m "コメント"
+redmine issue close 123 124 -m "完了"
+redmine issue attachment list 123
+redmine issue attachment download 123 -o ./files
+redmine attachment view 45
+redmine attachment download 45
+```
+
+`issue edit` は指定した項目だけを送ります。`--assignee`、`--version`、`--description` は、指定なし（変更しない）、`""`（消す）、値あり（設定する）の 3 通りを区別します。
+
+### 一覧と設定
+
+```bash
+redmine user list
+redmine project list
+redmine status list
 redmine priority list
-
-# JSON形式で出力
-redmine priority list --json
-```
-
-### 設定
-
-```bash
-# 設定値を変更
-redmine config set default-project myproject
-
-# 設定値を確認
-redmine config get default-project
-
-# すべての設定を表示
+redmine version list --project web
+redmine config set time_format absolute             # relative、absolute、utc
 redmine config list
+redmine llms                                        # LLM 向けのコマンド一覧
 ```
 
-## Sixelプロトコルサポート
+一覧と表示のコマンドには `--json` があります。サーバーの応答の項目を落とさず、途中で折り返さずに出します。
+`--verbose` は要求の URL と応答の状態を標準エラーへ書きます。API キーは書きません。サーバーがエラーや転送先の URL にキーを含めて返しても、`[REDACTED]` に置き換えます。
 
-RedmineCLIは、Sixelプロトコル対応ターミナルでチケットに添付された画像をインライン表示できます。
+### 設定ファイル
 
-### 対応ターミナル
+| ファイル | 内容 |
+| --- | --- |
+| `config.yml` | 秘密でない設定。`current_profile`、`time_format`、`output_format`、`page_size`、`profiles.<名前>.{url, auth_storage, user_name, default_project}` |
+| `credentials.yml` | `--insecure-storage` で保存した平文の API キー。見出しは `<URL>\|<プロファイル名>`。Unix では `0600`、Windows では本人だけの ACL |
 
-- Windows Terminal (v1.22以降)
-- iTerm2
-- WezTerm
-- mlterm
-- xterm (sixel有効化時)
+場所は Windows が `%APPDATA%\redmine`、macOS と Linux が `~/.config/redmine` です。環境変数 `REDMINE_CONFIG_DIR` で変えられます。
+`config.yml` を書き直すとき、上の表にない鍵とコメントは残りません。C# 版の設定ファイルは引き継がないので、`auth login` をやり直してください。
 
-### 有効化方法
+### 拡張
 
-Sixelサポートは自動的に検出されますが、手動で有効化する場合は以下の環境変数を設定してください：
+知らないコマンド `redmine <名前>` は、`redmine-<名前>` という実行ファイルとして起動します。探す順は次のとおりです。
 
-```bash
-export SIXEL_SUPPORT=1
+1. `%LOCALAPPDATA%\redmine\extensions`（macOS と Linux は `~/.local/share/redmine/extensions`）
+2. `redmine` のあるフォルダー
+3. `PATH`
+
+引数は 1 語ずつそのまま渡し、標準入出力と終了コードも引き継ぎます。渡す環境変数は `REDMINE_URL`、`REDMINE_API_KEY`、`REDMINE_USER`、`REDMINE_PROJECT`、`REDMINE_TIME_FORMAT`、`REDMINE_OUTPUT_FORMAT`、`REDMINE_CONFIG_DIR` です。
+
+## 制約
+
+Blood 0.0.26 による制約:
+
+- **TLS:** 1.3 だけに対応し、実装は未監査です。
+- **ネットワーク:** 接続は IPv4 だけです。`HTTP_PROXY` などのプロキシ設定は無視します。
+- **Windows の拡張:** `.exe` と `.com` だけを起動します。`.cmd` と `.bat` は、引数を安全に渡せないため理由を示して拒みます。
+- **ダウンロード:** 応答の全体をメモリーに載せます。上限は 1 ファイル 1 GiB です。
+- **終了コード:** 子プロセスの終了コードを 8 ビットでしか受け取れません。256 以上を返す拡張では値が変わります。
+
+設計上の判断:
+
+- JSON API と `auth login` はリダイレクトに従わず、転送先の URL を示して失敗します。転送された更新が、反映されないまま成功に見えるのを防ぐためです。
+- 添付ファイルは、応答の `content_url` ではなく設定済みの URL から読みます。ダウンロードだけはリダイレクトに 5 回まで従います。API キーは設定済みの URL と同じオリジン（スキーム、ホスト、ポート）にだけ送り、HTTPS から HTTP への転送と、API キーを含む URL への転送は拒みます。
+- `issue close` は更新後にチケットを読み直します。ワークフローが許さずステータスが変わっていなければ、失敗として終了コード 1 を返します。終了済みのチケットは変更せず、`--json` の `closed` に含めます。
+- `--search` は検索 API で見つけた番号を読み直し、残りの条件で絞り込みます。`--limit` は検索結果に掛かるため、表示が `--limit` より少なくなることがあります。
+- 名前での利用者の指定には、Redmine の管理者権限が要ります。権限が無いときは ID か `@me` を使います。
+
+C# 版にあり、この版に無いもの: Board 拡張、`redmine mcp`、パスワードの保存、`issue create` と `issue edit` の対話入力、エディターの起動、`--description-file`、`--add-assignee`、`--remove-assignee`、`time.timezone`。
+
+## ビルド
+
+Windows では次のものが要ります。
+
+- Blood 0.0.26 と LLVM 21.1.8。`BLOOD_HOME` の下に `dist\bin\blood.exe` と `llvm\bin\clang.exe` を置く
+- Visual Studio 2022 の C++ ツールと Windows SDK
+- PowerShell 7
+
+```powershell
+$env:BLOOD_HOME = 'C:\path\to\blood'
+.\scripts\build.ps1            # redmine.exe を作る
+.\scripts\build.ps1 test       # 単体テスト
+uv run --no-project python tests/e2e.py   # 模擬サーバーを使う E2E テスト
 ```
 
-## 設定ファイル
+`build.ps1` が実行するのは次のコマンドです。
 
-設定ファイルは以下の場所に保存されます。
-
-- Windows: `%APPDATA%\redmine\config.yml`
-- macOS/Linux: `~/.config/redmine/config.yml`
-
-## その他のコマンド
-
-```bash
-# ヘルプを表示
-redmine --help
-
-# バージョンとライセンス情報を表示
-redmine --version
-redmine --license
-
-# 詳細なエラー情報（スタックトレース）を表示
-redmine --verbose <command>
-
-# AIエージェント向けの使用方法情報を出力
-redmine llms
+```text
+blood pkg fetch
+blood build redmine.main --opt z --lto full -o redmine.exe
 ```
 
-## 開発
-
-### 必要な環境
-
-- .NET 9 SDK
-- Visual Studio 2022 または VS Code
-
-### ビルド
-
-```bash
-dotnet build
-dotnet test
-dotnet run -- --help
-```
+初回の `blood pkg fetch` は、`package.lock` で固定した `http`、`image`、`yaml` などを GitHub から取得します。
+Blood はキャッシュを作業ツリーの中に置けないため、既定では一時フォルダーの `redminecli-blood-cache` を使います（`BLOOD_CACHE_DIR` で変更可）。
 
 ## ライセンス
 
-[MIT License](LICENSE)
+MIT License。[LICENSE](LICENSE) と [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) を参照してください。

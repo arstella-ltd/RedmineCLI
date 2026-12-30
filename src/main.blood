@@ -1,0 +1,103 @@
+/// 入口。サービスを配線し、コマンドへ振り分ける。
+namespace redmine
+
+/// 社内の Redmine は http や社内アドレスで動くことがある。どちらも pkg/http の既定では拒まれる。
+priv const POLICY: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+
+pub fn main() -> u8 {
+    if std.os.target() is .Windows {
+        provide { std.sys.Host, std.os.Libc, http.DnsLookup, redmine.win32.Advapi, redmine.win32.Kernel } {
+            provide { http.ClientFetch(POLICY), WindowsKeyring, KnownSecrets } {
+                // コンソールの文字コードを UTF-8 にし、終わったら元へ戻す。
+                let page = redmine.win32.Kernel.get_console_output_cp()
+                let _ = redmine.win32.Kernel.set_console_output_cp(65001)
+                let _ = std.sys.enable_vt_out()
+                let code = run(std.os.args())
+                if page != 0 { let _ = redmine.win32.Kernel.set_console_output_cp(page) }
+                code
+            }
+        }
+    } else {
+        provide { std.sys.Host, http.DnsLookup } {
+            provide { http.ClientFetch(POLICY), UnixKeyring, KnownSecrets } { run(std.os.args()) }
+        }
+    }
+}
+
+/// 失敗を標準エラーへ書き、終了コードを返す。
+pub fn run(words: [str]) -> u8 needs { App } {
+    try { dispatch(words)? } catch {
+        Failure { message, code, .. } => {
+            if code != 0 && !message.is_empty() { say_err("Error: $message") }
+            code
+        }
+    }
+}
+
+priv fn dispatch(words: [str]) -> u8 needs { App } fails { Failure } {
+    let i: u64 = 0
+    let verbose = false
+    while i < words.len() && words[i].starts_with("-") {
+        match words[i] {
+            "--verbose" => { verbose = true }
+            "--help" | "-h" | "-?" => { say(group_help(""))?; return 0 }
+            "--version" => { say("redmine $VERSION\n")?; return 0 }
+            "--license" => { say(LICENSE_TEXT)?; return 0 }
+            _ => fail failure("Unknown option '${words[i]}'. Run 'redmine --help'."),
+        }
+        i += 1
+    }
+    let rest = words[i..words.len()]
+    if rest.is_empty() { say(group_help(""))?; return 0 }
+
+    // `redmine config` だけなら一覧を出す。
+    if rest.len() == 1 && rest[0] == "config" { config_list()?; return 0 }
+    let .Some(cmd) = find_command(rest) else {
+        if is_group(rest[0]) {
+            let bare = true
+            for w in rest[1..rest.len()] { if !w.starts_with("-") && w != "attachment" { bare = false } }
+            if bare { say(group_help(if rest.len() > 1 && rest[1] == "attachment" { "${rest[0]} attachment" } else { rest[0] }))?; return 0 }
+            fail failure("Unknown command 'redmine ${std.text.join(rest.to_vec(), " ")}'. Run 'redmine ${rest[0]} --help'.")
+        }
+        if run_extension(rest[0], rest[1..rest.len()])? is .Some(code) { return code }
+        fail failure("Unknown command '${rest[0]}', and no extension 'redmine-${rest[0]}' was found. Run 'redmine --help'.")
+    }
+    let a = parse_args(cmd, rest[std.text.split(cmd.path, " ").len()..rest.len()])?
+    if a.has("help") { say(command_help(cmd))?; return 0 }
+    verbose = verbose || a.has("verbose")
+    match cmd.path {
+        "auth login" => auth_login(a, verbose)?,
+        "auth status" => auth_status(verbose)?,
+        "auth logout" => auth_logout(a)?,
+        "issue list" => issue_list(a, verbose)?,
+        "issue view" => issue_view(a, verbose)?,
+        "issue create" => issue_create(a, verbose)?,
+        "issue edit" => issue_edit(a, verbose)?,
+        "issue comment" => issue_comment(a, verbose)?,
+        "issue close" => issue_close(a, verbose)?,
+        "issue attachment list" => issue_attachment_list(a, verbose)?,
+        "issue attachment download" => issue_attachment_download(a, verbose)?,
+        "attachment view" => attachment_view(a, verbose)?,
+        "attachment download" => attachment_download(a, verbose)?,
+        "config set" => config_set(a)?,
+        "config get" => config_get(a)?,
+        "config list" => config_list()?,
+        "user list" => user_list(a, verbose)?,
+        "project list" => project_list(a, verbose)?,
+        "status list" => status_list(a, verbose)?,
+        "priority list" => priority_list(a, verbose)?,
+        "version list" => version_list(a, verbose)?,
+        _ => say(llms_text())?,
+    }
+    0
+}
+
+priv const LICENSE_TEXT: str = r#"RedmineCLI
+Copyright (c) 2025 Arstella Ltd.
+Licensed under the MIT License
+https://opensource.org/license/mit
+
+Third-party software is listed in THIRD-PARTY-NOTICES.txt.
+Blood standard library and packages (http, html, image, schedule, tls, yaml)
+https://github.com/anomalyco/blood
+"#

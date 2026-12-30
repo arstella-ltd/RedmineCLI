@@ -1,0 +1,313 @@
+/// コマンドの一覧と引数の解析。ヘルプと `llms` は同じ一覧から作る。
+namespace redmine
+
+pub struct Opt {
+    /// `--assignee|-a|--assigned-to` のように、正式名と別名を `|` で並べる。
+    names: str,
+    /// 値の説明。空なら値を取らないフラグ。
+    value: str,
+    help: str,
+}
+
+pub struct Cmd {
+    /// `issue list` のような、空白区切りの名前。
+    path: str,
+    operands: str = "",
+    help: str,
+    opts: Vec<Opt> = [],
+}
+
+/// 解析済みの引数。`values` の鍵は `--` を除いた正式名。
+pub struct Args { values: Vec<(str, str)> = [], operands: Vec<str> = [] }
+
+/// 指定が無ければ `.None`、`--assignee ""` のように空を指定したときは `.Some("")`。
+pub fn Args.get(a: Args, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for v in a.values { if v.0 == name { found = .Some(v.1.clone()) } }
+    found
+}
+
+pub fn Args.text(a: Args, name: str) -> str { a.get(name) ?? "" }
+
+pub fn Args.has(a: Args, name: str) -> bool { !(a.get(name) is .None) }
+
+priv fn opt(names: str, value: str, help: str) -> Opt { Opt { names: names.clone(), value: value.clone(), help: help.clone() } }
+priv fn flag(names: str, help: str) -> Opt { opt(names, "", help) }
+
+pub fn Opt.key(o: Opt) -> str { std.text.split(o.names, "|")[0][2..].clone() }
+
+pub fn global_opts() -> Vec<Opt> {
+    [
+        flag("--help|-h|-?", "Show help and usage information"),
+        flag("--verbose", "Log requests and responses to stderr (never the API key)"),
+        flag("--version", "Show version information"),
+        flag("--license", "Show license information"),
+    ]
+}
+
+pub fn commands() -> Vec<Cmd> {
+    let json = flag("--json", "Output in JSON format")
+    let web = flag("--web|-w", "Open in web browser")
+    let absolute = flag("--absolute-time", "Display absolute time instead of relative time")
+    [
+        Cmd { path: "auth login", help: "Verify an API key against a Redmine server and save it", opts: [
+            opt("--url", "url", "Redmine base URL (subpaths are kept)"),
+            opt("--profile", "name", "Profile name (default: the current profile, or 'default')"),
+            flag("--with-token", "Read the API key from standard input"),
+            flag("--insecure-storage", "Save the API key in plain text in credentials.yml instead of the OS keyring"),
+        ] },
+        Cmd { path: "auth status", help: "Show the active profile, where the API key comes from, and the connection state" },
+        Cmd { path: "auth logout", help: "Remove the stored API key", opts: [opt("--profile", "name", "Profile name (default: the current profile)")] },
+        Cmd { path: "issue list", help: "List issues (default: open issues)", opts: [
+            opt("--assignee|-a", "user", "Filter by assignee (login, name, ID, or @me)"),
+            opt("--status|-s", "status", "Filter by status (open, closed, all, name, or ID)"),
+            opt("--project|-p", "project", "Filter by project (identifier, name, or ID)"),
+            opt("--priority", "priority", "Filter by priority (name or ID)"),
+            opt("--author", "user", "Filter by author (login, name, ID, or @me)"),
+            opt("--version|--target-version", "version", "Filter by target version (ID, or name with --project)"),
+            opt("--search|-q", "text", "Search issues by keyword; other filters narrow the matches"),
+            opt("--sort", "fields", "Sort by field[:asc|desc], comma separated (e.g. priority:desc,id)"),
+            opt("--limit|-L", "n", "Maximum number of issues (default: page_size, 30)"),
+            opt("--offset", "n", "Number of issues to skip"),
+            json.clone(), web.clone(), absolute.clone(),
+        ] },
+        Cmd { path: "issue view", operands: "<id>", help: "View an issue", opts: [
+            flag("--comments|-c", "Show all comments (default: the latest one)"),
+            flag("--image", "Show attached images inline (Sixel)"),
+            json.clone(), web.clone(), absolute.clone(),
+        ] },
+        Cmd { path: "issue create", help: "Create an issue", opts: [
+            opt("--project|-p", "project", "Project (identifier, name, or ID; default: default_project)"),
+            opt("--subject|-t|--title", "text", "Subject"),
+            opt("--description|-d", "text", "Description"),
+            opt("--tracker", "tracker", "Tracker (name or ID)"),
+            opt("--priority", "priority", "Priority (name or ID)"),
+            opt("--assignee|-a|--assigned-to", "user", "Assignee (login, name, ID, or @me)"),
+            opt("--version|--target-version", "version", "Target version (name or ID)"),
+            json.clone(), web.clone(),
+        ] },
+        Cmd { path: "issue edit", operands: "<id>", help: "Edit an issue; only the given fields change", opts: [
+            opt("--subject|-t|--title", "text", "New subject"),
+            opt("--description|-d", "text", "New description (\"\" clears it)"),
+            opt("--status|-s", "status", "New status (name or ID)"),
+            opt("--priority", "priority", "New priority (name or ID)"),
+            opt("--assignee|-a|--assigned-to", "user", "New assignee (login, name, ID, or @me; \"\" clears it)"),
+            opt("--done-ratio", "percent", "Progress (0-100)"),
+            opt("--version|--target-version", "version", "New target version (name or ID; \"\" clears it)"),
+            opt("--notes", "text", "Add a comment with the change"),
+            json.clone(), web.clone(),
+        ] },
+        Cmd { path: "issue comment", operands: "<id>", help: "Add a comment to an issue", opts: [opt("--message|-m", "text", "Comment text")] },
+        Cmd { path: "issue close", operands: "<id>...", help: "Close one or more issues", opts: [
+            opt("--comment|-m|--message", "text", "Comment to add when closing"),
+            opt("--status|-s", "status", "Closed status to use (default: the first closed status)"),
+            opt("--done-ratio|-d", "percent", "Progress to set (default: 100)"),
+            json.clone(),
+        ] },
+        Cmd { path: "issue attachment list", operands: "<issue-id>", help: "List attachments of an issue", opts: [json.clone()] },
+        Cmd { path: "issue attachment download", operands: "<issue-id>", help: "Download all attachments of an issue", opts: [
+            flag("--all", "Accepted for compatibility; all attachments are always downloaded"),
+            opt("--output|-o", "dir", "Output directory (default: current directory)"),
+        ] },
+        Cmd { path: "attachment view", operands: "<id>", help: "Show attachment metadata", opts: [json.clone()] },
+        Cmd { path: "attachment download", operands: "<id>", help: "Download an attachment", opts: [
+            opt("--output|-o", "dir", "Output directory (default: current directory)"),
+            flag("--force|-f", "Overwrite an existing file"),
+        ] },
+        Cmd { path: "config set", operands: "<key> <value>", help: "Set a configuration value" },
+        Cmd { path: "config get", operands: "<key>", help: "Print a configuration value" },
+        Cmd { path: "config list", help: "List configuration values" },
+        Cmd { path: "user list", help: "List users (needs administrator rights)", opts: [
+            opt("--limit|-L", "n", "Maximum number of users (default: 30)"),
+            flag("--all|-a", "Include email addresses"),
+            json.clone(),
+        ] },
+        Cmd { path: "project list", help: "List projects", opts: [json.clone()] },
+        Cmd { path: "status list", help: "List issue statuses", opts: [json.clone()] },
+        Cmd { path: "priority list", help: "List issue priorities", opts: [json.clone()] },
+        Cmd { path: "version list", help: "List target versions of a project", opts: [
+            opt("--project|-p", "project", "Project (identifier, name, or ID; default: default_project)"),
+            json.clone(),
+        ] },
+        Cmd { path: "llms", help: "Print a command reference for LLMs" },
+    ]
+}
+
+/// `words` の先頭に一致するいちばん長いコマンド。`ls` は `list` とみなす。
+pub fn find_command(words: [str]) -> Option<Cmd> {
+    let best: Option<Cmd> = .None
+    let depth: u64 = 0
+    for c in commands() {
+        let parts = std.text.split(c.path, " ")
+        if parts.len() > words.len() || parts.len() <= depth { continue }
+        let ok = true
+        for i in 0..parts.len() {
+            if words[i] != parts[i] && !(i > 0 && words[i] == "ls" && parts[i] == "list") { ok = false }
+        }
+        if ok {
+            depth = parts.len()
+            best = .Some(c.clone())
+        }
+    }
+    best
+}
+
+pub fn parse_args(c: Cmd, words: [str]) -> Args fails { Failure } {
+    let out = Args {}
+    let opts = c.opts.clone()
+    opts.push(flag("--help|-h|-?", ""))
+    opts.push(flag("--verbose", ""))
+    let i: u64 = 0
+    while i < words.len() {
+        let word = words[i].clone()
+        i += 1
+        if word == "--" {
+            while i < words.len() { out.operands.push(words[i].clone()); i += 1 }
+            break
+        }
+        if !word.starts_with("-") || word == "-" { out.operands.push(word); continue }
+        let name = word.clone()
+        let inline: Option<str> = .None
+        if std.text.find_sub_in(word, 0, word.len(), "=") is .Some(at) {
+            name = word[0..at].clone()
+            inline = .Some(word[at + 1..word.len()].clone())
+        }
+        let .Some(k) = opts.find_index({ (o: Opt) -> bool => std.text.split(o.names, "|").contains(name) }) else {
+            fail failure("Unknown option '$name' for 'redmine ${c.path}'. Run 'redmine ${c.path} --help'.")
+        }
+        let key = opts[k].key()
+        if opts[k].value.is_empty() {
+            if !(inline is .None) { fail failure("Option '$name' does not take a value") }
+            out.values.push((key, ""))
+        } else if inline is .Some(v) {
+            out.values.push((key, v.clone()))
+        } else {
+            if i >= words.len() { fail failure("Option '$name' needs a value") }
+            out.values.push((key, words[i].clone()))
+            i += 1
+        }
+    }
+    let least = std.text.split_whitespace(c.operands).len()
+    if !out.has("help") {
+        if out.operands.len() < least { fail failure("Missing argument. Usage: redmine ${c.path} ${c.operands}") }
+        if out.operands.len() > least && !c.operands.ends_with("...") { fail failure("Unexpected argument '${out.operands[least]}'. Usage: ${usage(c)}") }
+    }
+    out
+}
+
+pub fn usage(c: Cmd) -> str {
+    let out = "redmine ${c.path}"
+    if !c.operands.is_empty() { out.push(" ${c.operands}") }
+    if !c.opts.is_empty() { out.push(" [options]") }
+    out
+}
+
+priv fn opt_label(o: Opt) -> str {
+    let label = std.text.join(std.text.split(o.names, "|"), ", ")
+    if !o.value.is_empty() { label.push(" <${o.value}>") }
+    label
+}
+
+priv fn two_columns(rows: Vec<(str, str)>) -> str {
+    let width: u64 = 0
+    for r in rows { width = std.num.max(width, r.0.len()) }
+    let out = ""
+    for r in rows {
+        out.push("  ${r.0}")
+        pad(mut out, width + 2 - r.0.len())
+        out.push("${r.1}\n")
+    }
+    out
+}
+
+priv fn opt_rows(opts: Vec<Opt>) -> Vec<(str, str)> {
+    opts.map({ (o: Opt) -> (str, str) => (opt_label(o), o.help.clone()) })
+}
+
+pub fn command_help(c: Cmd) -> str {
+    let out = "${c.help}\n\nUsage:\n  ${usage(c)}\n"
+    let opts = c.opts.clone()
+    opts.push(global_opts()[0].clone())
+    opts.push(global_opts()[1].clone())
+    out.push("\nOptions:\n${two_columns(opt_rows(opts))}")
+    if c.path.starts_with("config ") { out.push("\nKeys:\n${two_columns(config_keys())}") }
+    out
+}
+
+/// `prefix` で始まるコマンドの一覧。`prefix` が空なら全体のヘルプ。
+pub fn group_help(prefix: str) -> str {
+    let rows: Vec<(str, str)> = []
+    for c in commands() {
+        if prefix.is_empty() || c.path.starts_with("$prefix ") {
+            rows.push((if c.operands.is_empty() { c.path.clone() } else { "${c.path} ${c.operands}" }, c.help.clone()))
+        }
+    }
+    let out = "RedmineCLI - manage Redmine issues from the command line\n\nUsage:\n  redmine "
+    if !prefix.is_empty() { out.push("$prefix ") }
+    out.push("<command> [options]\n\nCommands:\n${two_columns(rows)}")
+    out.push("\nGlobal options:\n${two_columns(opt_rows(global_opts()))}")
+    if prefix.is_empty() { out.push("\nAn unknown command <name> runs the extension 'redmine-<name>'.\n") }
+    out
+}
+
+pub fn is_group(word: str) -> bool {
+    for c in commands() { if c.path.starts_with("$word ") { return true } }
+    false
+}
+
+pub fn llms_text() -> str {
+    let out = LLMS_INTRO.clone()
+    out.push("\n## All Commands and Options\n\n### Global options\n\n")
+    for o in global_opts() { out.push("- `${opt_label(o)}`: ${o.help}\n") }
+    for c in commands() {
+        out.push("\n### `${usage(c)}`\n\n${c.help}\n")
+        if !c.opts.is_empty() { out.push("\n") }
+        for o in c.opts { out.push("- `${opt_label(o)}`: ${o.help}\n") }
+    }
+    out.push("\n### Configuration keys\n\n")
+    for k in config_keys() { out.push("- `${k.0}`: ${k.1}\n") }
+    out
+}
+
+priv const LLMS_INTRO: str = r#"# RedmineCLI - Command Reference for LLMs
+
+RedmineCLI (`redmine`) manages Redmine issues from the command line, in the style of GitHub CLI.
+All commands exit with 0 on success and 1 on failure. Errors go to stderr. Add `--json` for machine-readable output.
+
+## Authentication
+
+The API key is read from the `REDMINE_API_KEY` environment variable first, then from the OS keyring
+(or from `credentials.yml` for profiles created with `--insecure-storage`). Never pass an API key as a command-line argument.
+Set `REDMINE_URL` together with `REDMINE_API_KEY` to work without a profile. `REDMINE_URL` alone is ignored.
+
+```bash
+redmine auth login --url https://redmine.example.com
+printf '%s' "$KEY" | redmine auth login --url https://redmine.example.com --with-token
+redmine auth status
+```
+
+## Common Workflows
+
+```bash
+redmine issue list -a @me -s open
+redmine issue list --search "login error" --project my-project --json
+redmine issue view 123 --comments
+redmine issue create --project my-project --subject "Bug fix" --assignee @me
+redmine issue edit 123 --status "In Progress" --done-ratio 50 --notes "Started"
+redmine issue edit 123 --assignee ""        # clear the assignee
+redmine issue comment 123 -m "Fixed in abc123"
+redmine issue close 123 124 -m "Done"
+redmine issue attachment download 123 -o ./files
+```
+
+## Configuration Files
+
+- Windows: `%APPDATA%\redmine\config.yml`; macOS and Linux: `~/.config/redmine/config.yml`
+- `REDMINE_CONFIG_DIR` overrides the directory
+- `config.yml` never contains API keys
+
+## Extensions
+
+`redmine <name> [args]` runs `redmine-<name>` from the user extensions directory, the directory of the `redmine` binary, or `PATH`.
+It receives `REDMINE_URL`, `REDMINE_API_KEY`, `REDMINE_USER`, `REDMINE_PROJECT`, `REDMINE_TIME_FORMAT`, `REDMINE_OUTPUT_FORMAT` and `REDMINE_CONFIG_DIR`.
+"#

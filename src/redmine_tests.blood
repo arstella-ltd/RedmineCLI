@@ -1,0 +1,284 @@
+namespace redmine
+
+/// 記憶上のキーリング。`locked` なら、すべての操作が失敗する。
+layer FakeKeyring(locked: bool): Keyring {
+    let store_of: std.sync.Mutex<Vec<(str, str)>> = std.sync.Mutex.new<Vec<(str, str)>>([])
+
+    fn store(account: str, secret: str) fails { KeyringError } {
+        if locked { fail KeyringError { message: "locked" } }
+        store_of.with({ mut v => v.push((account.clone(), secret.clone())) })
+    }
+    fn load(account: str) -> Option<str> fails { KeyringError } {
+        if locked { fail KeyringError { message: "locked" } }
+        store_of.with({ mut v => fake_find(v, account) })
+    }
+    fn remove(account: str) -> bool fails { KeyringError } {
+        if locked { fail KeyringError { message: "locked" } }
+        store_of.with({ mut v => fake_remove(mut v, account) })
+    }
+    fn protect(_path: str) fails { KeyringError } { () }
+}
+
+fn fake_find(v: Vec<(str, str)>, account: str) -> Option<str> {
+    for x in v { if x.0 == account { return .Some(x.1.clone()) } }
+    .None
+}
+
+fn fake_remove(mut v: Vec<(str, str)>, account: str) -> bool {
+    let .Some(i) = v.find_index({ (x: (str, str)) -> bool => x.0 == account }) else { return false }
+    let _ = v.remove(i) ?? ("", "")
+    true
+}
+
+fn message_of(r: Result<str, Failure>) -> str {
+    match r { .Ok(v) => v.clone(), .Err(e) => "error: ${e.message}" }
+}
+
+test "normalize_url keeps subpaths and canonicalizes the rest" {
+    assert normalize_url("https://Example.COM/redmine/")? == "https://example.com/redmine"
+    assert normalize_url(" https://example.com:443/ ")? == "https://example.com"
+    assert normalize_url("http://localhost:3000")? == "http://localhost:3000"
+    for bad in ["", "example.com", "ftp://example.com", "https://user:pw@example.com", "https://example.com/?a=1", "https://example.com/#x"] {
+        assert message_of(try normalize_url(bad)).starts_with("error: ")
+    }
+}
+
+test "config round-trips through YAML" {
+    let c = Config { current_profile: "work", time_format: "utc", output_format: "json", page_size: 50 }
+    c.profiles.push(Profile { name: "work", url: "https://example.com/redmine", auth_storage: "file", user_name: "a: \"b\"", default_project: "日本語 #1" })
+    c.profiles.push(Profile { name: "home", url: "http://localhost" })
+    let back = parse_config(render_config(c), "config.yml")?
+    assert render_config(back) == render_config(c)
+    assert back.profiles.len() == 2
+    assert back.profiles[0].default_project == "日本語 #1"
+    assert back.profiles[1].auth_storage == "keyring"
+}
+
+test "config reads plain YAML and rejects bad values" {
+    let c = parse_config("current_profile: a\nprofiles:\n  a:\n    url: https://x.test\n", "config.yml")?
+    assert (find_profile(c, c.current_profile) ?? Profile { name: "" }).url == "https://x.test"
+    assert c.page_size == 30
+    assert parse_config("", "config.yml")?.profiles.is_empty()
+    assert !((try parse_config("profiles:\n  a:\n    auth_storage: vault\n", "config.yml")).is_ok())
+    assert !((try parse_config("a: [", "config.yml")).is_ok())
+}
+
+test "option values distinguish absent, empty, and set" {
+    let .Some(edit) = find_command(["issue", "edit"]) else { assert false; return }
+    let none = parse_args(edit, ["5", "--subject", "x"])?
+    assert none.get("assignee") is .None
+    assert parse_args(edit, ["5", "--assignee", ""])?.get("assignee") == .Some("")
+    assert parse_args(edit, ["5", "--assignee="])?.get("assignee") == .Some("")
+    assert parse_args(edit, ["5", "-a", "@me"])?.get("assignee") == .Some("@me")
+    assert parse_args(edit, ["--title=a=b", "5"])?.get("subject") == .Some("a=b")
+    assert parse_args(edit, ["--notes", "-5", "--", "5"])?.operands == ["5"]
+}
+
+test "argument errors name the problem" {
+    let .Some(view) = find_command(["issue", "view"]) else { assert false; return }
+    assert !((try parse_args(view, [])).is_ok())
+    assert !((try parse_args(view, ["1", "2"])).is_ok())
+    assert !((try parse_args(view, ["1", "--nope"])).is_ok())
+    assert !((try parse_args(view, ["1", "--json=yes"])).is_ok())
+    let .Some(close) = find_command(["issue", "close"]) else { assert false; return }
+    assert parse_args(close, ["1", "2", "3"])?.operands.len() == 3
+    assert !((try parse_args(close, ["1", "-m"])).is_ok())
+}
+
+test "ls is an alias of list, and the longest command wins" {
+    assert (find_command(["issue", "ls"]) ?? Cmd { path: "", help: "" }).path == "issue list"
+    assert (find_command(["issue", "attachment", "ls", "5"]) ?? Cmd { path: "", help: "" }).path == "issue attachment list"
+    assert find_command(["ls"]) is .None
+}
+
+test "file names from the server cannot leave the directory" {
+    assert safe_filename("../../etc/passwd") == "passwd"
+    assert safe_filename("..\\..\\evil.exe") == "evil.exe"
+    assert safe_filename("..") == "attachment"
+    assert safe_filename("a:b?.txt") == "a_b_.txt"
+    assert safe_filename("con.txt") == "_con.txt"
+    assert safe_filename("COM1") == "_COM1"
+    assert safe_filename("資料.pdf") == "資料.pdf"
+}
+
+test "server text cannot drive the terminal" {
+    assert clean("a\u{1b}[31mb\u{7}\u{9b}c", true) == "a[31mbc"
+    assert clean("a\r\nb\tc", true) == "a\nb\tc"
+    assert clean("a\nb", false) == "a b"
+}
+
+test "relative time" {
+    assert relative_time(5) == "less than a minute ago"
+    assert relative_time(60) == "about 1 minute ago"
+    assert relative_time(7200) == "about 2 hours ago"
+    assert relative_time(86400 * 45) == "about 1 month ago"
+    assert relative_time(86400 * 800) == "about 2 years ago"
+}
+
+test "tables align wide characters and shrink the flexible column" {
+    let rows: Vec<Vec<str>> = [["ID", "NAME", "X"], ["1", "日本", "y"], ["2", "a", "z"]]
+    assert table(rows, 1, 0) == "ID  NAME  X\n1   日本  y\n2   a     z\n"
+    let long: Vec<Vec<str>> = [["ID", "SUBJECT", "X"], ["1", "0123456789012345678901234567890123456789", "y"]]
+    for line in std.text.split(table(long, 1, 30), "\n") { assert std.text.str_width(line) <= 30 }
+}
+
+test "sizes and sort specs" {
+    assert file_size(512) == "512 B"
+    assert file_size(1536) == "1.5 KB"
+    assert (try check_sort("priority:desc,id")).is_ok()
+    assert !((try check_sort("priority:down")).is_ok())
+    assert !((try check_sort("secret")).is_ok())
+    assert !((try done_ratio("101")).is_ok())
+}
+
+test "query parameters are escaped" {
+    let q = ""
+    param(mut q, "a", "x y&z")
+    param(mut q, "b", "")
+    param(mut q, "c", "日")
+    assert q == "a=x%20y%26z&c=%E6%97%A5"
+}
+
+test "sixel output has the expected header, palette, and pixels" {
+    // 赤 4 画素の行と青 4 画素の行。
+    let pixels: Vec<u8> = []
+    for _i in 0..4 { for b in [255u8, 0, 0, 255] { pixels.push(b) } }
+    for _i in 0..4 { for b in [0u8, 0, 255, 255] { pixels.push(b) } }
+    let s = sixel_encode(image.Image { w: 4, h: 2, pixels })
+    assert s.starts_with("\u{1b}P0;1;0q\"1;1;4;2")
+    assert s.ends_with("\u{1b}\\")
+    assert s.contains(";2;100;0;0") && s.contains(";2;0;0;100")
+    assert s.contains("!4@") && s.contains("!4A")
+}
+
+test "macOS security quoting" {
+    assert security_quote("a\"b\\c") == "\"a\\\"b\\\\c\""
+}
+
+test "extension names cannot be paths" {
+    assert valid_extension_name("my-ext_1")
+    for bad in ["", "-x", "a/b", "..", "a b", "a.exe", "C:x"] { assert !valid_extension_name(bad) }
+}
+
+test "keys: the environment wins, then only the configured storage" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("REDMINE_CONFIG_DIR", "/cfg")])?), FakeKeyring(false), KnownSecrets } {
+        let p = Profile { name: "w", url: "https://x.test/r" }
+        store_key(p, "ring-key")?
+        assert find_key(p)?.value == "ring-key"
+        assert find_key(p)?.source == "keyring"
+        assert !std.sys.Fs.exists("/cfg/credentials.yml")?
+
+        let f = Profile { name: "w", url: "https://x.test/r", auth_storage: "file" }
+        assert !((try find_key(f)).is_ok())
+        store_key(f, "file-key")?
+        assert find_key(f)?.source == "file"
+        assert std.sys.Fs.read_text("/cfg/credentials.yml")?.contains("file-key")
+        assert forget_key(f, "file")?
+        assert !std.sys.Fs.exists("/cfg/credentials.yml")?
+        assert forget_key(p, "keyring")?
+        assert !forget_key(p, "keyring")?
+    }
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("REDMINE_CONFIG_DIR", "/cfg"), ("REDMINE_API_KEY", "env-key")])?), FakeKeyring(true), KnownSecrets } {
+        assert find_key(Profile { name: "w", url: "https://x.test/r" })?.source == "env"
+    }
+}
+
+test "a locked keyring never falls back to plain text" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("REDMINE_CONFIG_DIR", "/cfg")])?), FakeKeyring(true), KnownSecrets } {
+        let p = Profile { name: "w", url: "https://x.test/r" }
+        assert !((try store_key(p, "k")).is_ok())
+        assert !((try find_key(p)).is_ok())
+        assert !std.sys.Fs.exists("/cfg/credentials.yml")?
+    }
+}
+
+test "a plain-text key is bound to the URL it was verified against" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("REDMINE_CONFIG_DIR", "/cfg")])?), FakeKeyring(false), KnownSecrets } {
+        let old = Profile { name: "w", url: "https://old.test", auth_storage: "file" }
+        let new = Profile { name: "w", url: "https://new.test", auth_storage: "file" }
+        store_key(new, "new-key")?
+        assert !((try find_key(old)).is_ok())
+        // 新しい URL のキーを書いても、古い URL のキーは残る。
+        store_key(old, "old-key")?
+        assert find_key(old)?.value == "old-key"
+        assert find_key(new)?.value == "new-key"
+        assert forget_key(new, "file")?
+        assert find_key(old)?.value == "old-key"
+    }
+}
+
+test "a plain-text key without a URL is rejected, then removed" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("REDMINE_CONFIG_DIR", "/cfg")])?), FakeKeyring(false), KnownSecrets } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/credentials.yml", "profiles:\n  w:\n    api_key: unbound\n")?
+        let p = Profile { name: "w", url: "https://x.test", auth_storage: "file" }
+        assert !((try find_key(p)).is_ok())
+        assert forget_key(p, "file")?
+        assert !std.sys.Fs.exists("/cfg/credentials.yml")?
+    }
+}
+
+test "REDMINE_URL needs REDMINE_API_KEY" {
+    let c = Config { current_profile: "w" }
+    c.profiles.push(Profile { name: "w", url: "https://saved.test", default_project: "web" })
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("REDMINE_URL", "https://other.test")])?) } {
+        assert target_profile(c)?.url == "https://saved.test"
+    }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("REDMINE_URL", "https://other.test"), ("REDMINE_API_KEY", " ")])?) } {
+        assert target_profile(c)?.url == "https://saved.test"
+    }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("REDMINE_URL", "https://Other.test/r/"), ("REDMINE_API_KEY", "k")])?) } {
+        assert target_profile(c)?.url == "https://other.test/r"
+        assert target_profile(c)?.default_project == ""
+        assert target_profile(Config {})?.url == "https://other.test/r"
+    }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("REDMINE_URL", "https://saved.test/"), ("REDMINE_API_KEY", "k")])?) } {
+        assert target_profile(c)?.default_project == "web"
+    }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("REDMINE_URL", "nope"), ("REDMINE_API_KEY", "k")])?) } {
+        assert !((try target_profile(c)).is_ok())
+    }
+}
+
+test "error text never contains the API key" {
+    assert redact_key("a k+1 b k%2B1", "k+1") == "a [REDACTED] b [REDACTED]"
+    assert redact_key("unchanged", "") == "unchanged"
+    provide { KnownSecrets } {
+        Secrets.hide("s3cret")
+        // 制御文字を挟んだキーは、`clean` が元の形へ戻してしまう。
+        let body = std.bytes.of_str("{\"errors\":[\"key s3cret\",\"s3\\u0001cret\"]}")
+        let text = Secrets.redact(status_message(http.ClientResponse { status: 422, body }))
+        assert text == "The server rejected the data: key [REDACTED]; [REDACTED]"
+        let raw = Secrets.redact(status_message(http.ClientResponse { status: 500, body: std.bytes.of_str("key s3cret") }))
+        assert raw == "The server returned HTTP 500"
+        let moved = http.ClientResponse { status: 302 }
+        moved.headers.set("Location", "https://x.test/?key=s3cret")?
+        assert Secrets.redact(status_message(moved)).contains("https://x.test/?key=[REDACTED]")
+    }
+}
+
+test "download redirects resolve, but never downgrade or carry the API key" {
+    let from = parse_http_url("https://x.test/r/attachments/download/5/a.txt")?
+    assert http.url_text(redirect_target(from, "/files/a.txt", "k3y")?) == "https://x.test/files/a.txt"
+    assert http.url_text(redirect_target(from, "https://cdn.test/a.txt?sig=1", "k3y")?) == "https://cdn.test/a.txt?sig=1"
+    // Shift_JIS の名前のように、UTF-8 でない符号化は拒まない。
+    assert (try redirect_target(from, "https://cdn.test/%83%81.txt", "k3y")).is_ok()
+    for bad in ["http://x.test/a.txt", "http://cdn.test/a.txt", "file:///etc/passwd", "https://u:p@cdn.test/"] {
+        assert !((try redirect_target(from, bad, "k3y")).is_ok())
+    }
+    for bad in ["https://cdn.test/?key=k3y", "https://cdn.test/k3y/a", "https://k3y.cdn.test/", "https://cdn.test/%6b3%79", "/a?key=k3y"] {
+        match try redirect_target(from, bad, "k3y") {
+            .Ok(_) => { assert false }
+            .Err(e) => { assert e.message.contains("contains the API key") && !e.message.contains("k3y") }
+        }
+    }
+    let plain = parse_http_url("http://x.test/a")?
+    assert (try redirect_target(plain, "https://cdn.test/a", "k3y")).is_ok()
+    assert (try redirect_target(plain, "http://cdn.test/a", "k3y")).is_ok()
+}
+
+test "closed issues are reported with the values read from the server" {
+    let i = decode<Issue>("{\"id\":3,\"subject\":\"a \\\"b\\\"\",\"status\":{\"id\":5,\"name\":\"Closed\"},\"done_ratio\":80}")?
+    assert closed_json(i) == "{\"id\":3,\"subject\":\"a \\\"b\\\"\",\"status\":\"Closed\",\"done_ratio\":80}"
+    assert closed_json(decode<Issue>("{\"id\":4}")?) == "{\"id\":4,\"subject\":\"\",\"status\":null,\"done_ratio\":0}"
+}

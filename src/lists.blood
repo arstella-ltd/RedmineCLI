@@ -1,0 +1,67 @@
+/// `user`、`project`、`status`、`priority`、`version` の一覧。
+namespace redmine
+
+pub fn user_list(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let s = open_session(verbose)?
+    let limit = std.num.parse_u64(if a.has("limit") { a.text("limit") } else { "30" }) ?? 0
+    if limit == 0 { fail failure("Invalid value '${a.text("limit")}' for --limit: expected a number") }
+    let items = try { get_list(s, "users.json", "users", "", 0, limit)? } catch {
+        Failure { http_status: 403, .. } => fail failure("You do not have permission to view users."),
+        e => fail e,
+    }
+    if wants_json(s, a) { return say_json(json_array(items))? }
+    let all = a.has("all")
+    let rows: Vec<Vec<str>> = [if all { ["ID", "LOGIN", "NAME", "EMAIL", "CREATED"] } else { ["ID", "LOGIN", "NAME", "CREATED"] }]
+    for u in decode_all<User>(items)? {
+        let row: Vec<str> = ["${u.id}", u.login.clone(), u.display_name()]
+        if all { row.push(u.mail.clone() ?? "-") }
+        row.push(show_time(u.created_on, s.config.time_format))
+        rows.push(move row)
+    }
+    show_rows(rows, 2)?
+}
+
+priv fn show_rows(rows: Vec<Vec<str>>, flex: u64) needs { std.sys.Stdio, std.sys.Tty } fails { Failure } {
+    if rows.len() < 2 { return say("No results found.\n")? }
+    say(table(rows, flex, terminal_width()))?
+}
+
+pub fn project_list(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let s = open_session(verbose)?
+    let items = get_list(s, "projects.json", "projects", "", 0, EVERYTHING)?
+    if wants_json(s, a) { return say_json(json_array(items))? }
+    let rows: Vec<Vec<str>> = [["ID", "IDENTIFIER", "NAME", "CREATED", "DESCRIPTION"]]
+    for p in decode_all<Project>(items)? {
+        rows.push(["${p.id}", p.identifier.clone(), p.name.clone(), show_time(p.created_on, s.config.time_format), p.description.clone() ?? ""])
+    }
+    show_rows(rows, 4)?
+}
+
+pub fn status_list(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let s = open_session(verbose)?
+    let items = get_list(s, "issue_statuses.json", "issue_statuses", "", 0, EVERYTHING)?
+    if wants_json(s, a) { return say_json(json_array(items))? }
+    let rows: Vec<Vec<str>> = [["ID", "NAME", "CLOSED"]]
+    for x in decode_all<Status>(items)? { rows.push(["${x.id}", x.name.clone(), if x.is_closed { "Yes" } else { "No" }]) }
+    show_rows(rows, 1)?
+}
+
+pub fn priority_list(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let s = open_session(verbose)?
+    let items = get_list(s, "enumerations/issue_priorities.json", "issue_priorities", "", 0, EVERYTHING)?
+    if wants_json(s, a) { return say_json(json_array(items))? }
+    let rows: Vec<Vec<str>> = [["ID", "NAME"]]
+    for x in decode_all<Named>(items)? { rows.push(["${x.id}", x.name.clone()]) }
+    show_rows(rows, 1)?
+}
+
+pub fn version_list(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let s = open_session(verbose)?
+    let project = if a.text("project").is_empty() { s.profile.default_project.clone() } else { a.text("project") }
+    if project.is_empty() { fail failure("--project is required (or set default_project with 'redmine config set')") }
+    let items = get_list(s, "projects/${resolve_project(s, project)?}/versions.json", "versions", "", 0, EVERYTHING)?
+    if wants_json(s, a) { return say_json(json_array(items))? }
+    let rows: Vec<Vec<str>> = [["ID", "NAME", "STATUS", "DUE DATE"]]
+    for v in decode_all<ProjectVersion>(items)? { rows.push(["${v.id}", v.name.clone(), v.status.clone() ?? "-", v.due_date.clone() ?? "-"]) }
+    show_rows(rows, 1)?
+}

@@ -1,0 +1,185 @@
+/// 全コマンドが共有する失敗の型、文字列の処理、出力。
+namespace redmine
+
+pub const VERSION: str = "0.9.3"
+
+/// 標準エラーへ `Error: message` を書いて `code` で終わる失敗。`code` が 0 なら何も書かない。
+pub struct Failure { message: str, code: u8 = 1, http_status: u16 = 0 }
+
+pub fn failure(message: str) -> Failure { Failure { message: message.clone() } }
+
+/// コマンドが使うホストのサービス一式。
+pub bundle App = {
+    std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty,
+    http.Client, Keyring, Secrets,
+}
+
+/// このプロセスで使う API キーを覚え、エラーと診断の文から取り除く。
+pub service Secrets {
+    fn hide(secret: str)
+    fn redact(text: str) -> str
+}
+
+pub layer KnownSecrets: Secrets {
+    let known: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+
+    fn hide(secret: str) { known.with({ mut v => v.push(secret.clone()) }) }
+    fn redact(text: str) -> str { known.with({ mut v => redact_all(text, v) }) }
+}
+
+priv fn redact_all(text: str, secrets: Vec<str>) -> str {
+    let out = text.clone()
+    for s in secrets { out = redact_key(out, s) }
+    out
+}
+
+/// `key` を、そのままの形と URL 用に符号化した形の両方で伏せる。
+pub fn redact_key(text: str, key: str) -> str {
+    if key.is_empty() { return text.clone() }
+    let escaped = ""
+    std.url.encode_component(mut escaped, key)
+    std.text.replace(std.text.replace(text, key, "[REDACTED]"), escaped, "[REDACTED]")
+}
+
+/// 標準エラーへ 1 行を書く唯一の入口。API キーは伏せる。
+pub fn say_err(text: str) needs { std.sys.Stdio, Secrets } { std.sys.Stdio.eprintln(Secrets.redact(text)) }
+
+pub fn io_message(e: std.sys.IoError) -> str {
+    let reason = match e.kind {
+        .NotFound => "not found",
+        .Denied => "permission denied",
+        .Exists => "already exists",
+        _ => std.text.show(e.kind),
+    }
+    if e.path.is_empty() { reason } else { "${e.path}: $reason" }
+}
+
+pub fn say(text: str) needs { std.sys.Stdio } fails { Failure } {
+    try { std.sys.Stdio.write_out(text)? } catch {
+        // 読み手が先に閉じたパイプ (`redmine ... | head`) は失敗として扱わない。
+        e => fail Failure { message: io_message(e), code: if e.kind is .BrokenPipe { 0 } else { 1 } },
+    }
+}
+
+/// JSON の文書 1 つを、折り返さずに字下げして標準出力へ書く。
+pub fn say_json(raw: str) needs { std.sys.Stdio } fails { Failure } {
+    let text = try { std.json.format_pretty(raw)? } catch { _ => fail failure("The server returned invalid JSON") }
+    say("$text\n")?
+}
+
+pub fn json_array(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+/// サーバーから来た文字列を端末へ出せる形にする。制御文字は端末を操作できるため取り除く。
+/// `keep_lines` が `false` なら改行とタブも空白へ変える。
+pub fn clean(s: str, keep_lines: bool) -> str {
+    let out = ""
+    for c in s.chars() {
+        let n: u32 = c
+        if n == 10 || n == 9 {
+            if keep_lines { out.push_char(c) } else { out.push(" ") }
+        } else if n >= 32 && !(n >= 127 && n < 160) {
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+pub fn parse_id(text: str, what: str) -> u64 fails { Failure } {
+    let digits = if text.starts_with("#") { text[1..text.len()].clone() } else { text.clone() }
+    let n = try { std.num.parse_u64(digits)? } catch { _ => fail failure("Invalid $what: '$text'") }
+    if n == 0 { fail failure("Invalid $what: '$text'") }
+    n
+}
+
+pub fn is_number(text: str) -> bool {
+    if text.is_empty() { return false }
+    let b: [u8] = text
+    for i in 0..b.len() { if b[i] < '0' || b[i] > '9' { return false } }
+    true
+}
+
+/// 標準出力の桁数。端末でなければ 0 (幅の制限なし)。
+pub fn terminal_width() -> u64 needs { std.sys.Stdio, std.sys.Tty } {
+    if !std.sys.Stdio.is_tty(1) { return 0 }
+    // 標準出力を Fd として借り、閉じずに返す。
+    let fd = std.os.from_raw(1)
+    let size = try std.sys.Tty.winsize(fd)
+    let _ = std.os.into_raw(move fd)
+    match size {
+        .Ok(w) => w.cols.to_u64(),
+        .Err(_) => 0,
+    }
+}
+
+/// 表を組む。先頭の行は見出し。`max` を超えるときは `flex` 列を `…` で切り詰める。
+pub fn table(rows: Vec<Vec<str>>, flex: u64, max: u64) -> str {
+    let cells: Vec<Vec<str>> = []
+    let widths: Vec<u64> = []
+    for row in rows {
+        let line: Vec<str> = []
+        for i in 0..row.len() {
+            let cell = clean(row[i], false)
+            let w = std.text.str_width(cell)
+            if i >= widths.len() { widths.push(w) } else if w > widths[i] { widths[i] = w }
+            line.push(move cell)
+        }
+        cells.push(move line)
+    }
+    let total: u64 = 0
+    for w in widths { total += w + 2 }
+    if max > 0 && total > max + 2 && flex < widths.len() {
+        let over = total - max - 2
+        widths[flex] = if widths[flex] > over + 10 { widths[flex] - over } else { 10 }
+    }
+    let out = ""
+    for row in cells {
+        let line = ""
+        for i in 0..row.len() {
+            let cell = if i == flex { truncate(row[i], widths[i]) } else { row[i].clone() }
+            line.push(cell)
+            if i + 1 < row.len() { pad(mut line, widths[i] + 2 - std.text.str_width(cell)) }
+        }
+        out.push(line.trim_end())
+        out.push("\n")
+    }
+    out
+}
+
+pub fn pad(mut s: str, n: u64) { for _i in 0..n { s.push(" ") } }
+
+pub fn truncate(s: str, width: u64) -> str {
+    if std.text.str_width(s) <= width { return s.clone() }
+    let out = ""
+    let used: u64 = 1
+    for c in s.chars() {
+        used += std.text.char_width(c)
+        if used > width { break }
+        out.push_char(c)
+    }
+    out.push("…")
+    out
+}
+
+pub fn file_size(bytes: u64) -> str {
+    let units: Vec<str> = ["B", "KB", "MB", "GB", "TB"]
+    let unit: u64 = 0
+    let size = bytes.to_f64()
+    while size >= 1024.0 && unit + 1 < units.len() {
+        size = size / 1024.0
+        unit += 1
+    }
+    let out = ""
+    std.text.push_f64_trimmed(mut out, size, 2)
+    "$out ${units[unit]}"
+}
+
+/// 名前に使える文字 (英数字と、`extra` に挙げた記号) だけからできているか。
+pub fn is_word(text: str, extra: str) -> bool {
+    let b: [u8] = text
+    for i in 0..b.len() {
+        let c = b[i]
+        let ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        if !ok && !(c < 128 && std.text.find_byte_in(extra, 0, extra.len(), c) < extra.len()) { return false }
+    }
+    !text.is_empty()
+}

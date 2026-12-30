@@ -1,0 +1,187 @@
+/// Windows の資格情報マネージャーと ACL を呼ぶ FFI。
+/// C 側のポインターは `CPtr` として持ち回り、中身は `memcpy` で写し取る (`std.Unsafe` は使わない)。
+namespace redmine.win32
+
+@derive(Copy)
+@repr(transparent)
+pub struct CPtr { priv raw: u64 }
+
+priv fn ptr(raw: u64) -> Option<CPtr> {
+    if raw == 0 { .None } else { .Some(CPtr { raw }) }
+}
+
+priv fn addr(p: Option<CPtr>) -> u64 {
+    match p {
+        .Some(v) => v.raw,
+        .None => 0,
+    }
+}
+
+/// `CREDENTIALW` (x64, 80 バイト)。ポインターは番地のまま持つ。
+@derive(Copy)
+@repr(C)
+pub struct Credential {
+    flags: u32,
+    kind: u32,
+    target_name: u64,
+    comment: u64,
+    last_written: u64,
+    blob_size: u32,
+    pad0: u32,
+    blob: u64,
+    persist: u32,
+    attribute_count: u32,
+    attributes: u64,
+    target_alias: u64,
+    user_name: u64,
+}
+
+@target(os: "windows")
+pub extern service Advapi {
+    fn cred_read(@ptr target: [u16], kind: u32, flags: u32, mut out: u64) -> i32 = "CredReadW"
+    fn cred_write(cred: Credential, flags: u32) -> i32 = "CredWriteW"
+    fn cred_delete(@ptr target: [u16], kind: u32, flags: u32) -> i32 = "CredDeleteW"
+    fn cred_free(p: Option<CPtr>) = "CredFree"
+    fn open_process_token(process: Option<CPtr>, access: u32, mut token: u64) -> i32 = "OpenProcessToken"
+    fn get_token_information(token: u64, class: i32, @ptr mut buf: [u8], len: u32, mut needed: u32) -> i32 = "GetTokenInformation"
+    fn sid_to_string(sid: Option<CPtr>, mut out: u64) -> i32 = "ConvertSidToStringSidW"
+    fn sddl_to_descriptor(@ptr sddl: [u16], revision: u32, mut out: u64, size: Option<CPtr>) -> i32 = "ConvertStringSecurityDescriptorToSecurityDescriptorW"
+    fn set_file_security(@ptr path: [u16], info: u32, descriptor: Option<CPtr>) -> i32 = "SetFileSecurityW"
+}
+
+@target(os: "windows")
+pub extern service Kernel {
+    fn get_last_error() -> u32 = "GetLastError"
+    fn get_current_process() -> Option<CPtr> = "GetCurrentProcess"
+    fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    fn local_alloc(flags: u32, bytes: u64) -> Option<CPtr> = "LocalAlloc"
+    fn local_free(p: Option<CPtr>) -> Option<CPtr> = "LocalFree"
+    fn copy_in(dst: Option<CPtr>, @ptr src: [u8], n: std.ffi.CSize) -> Option<CPtr> = "memcpy"
+    fn copy_out(@ptr mut dst: [u8], src: Option<CPtr>, n: std.ffi.CSize) -> Option<CPtr> = "memcpy"
+    fn get_console_output_cp() -> u32 = "GetConsoleOutputCP"
+    fn set_console_output_cp(cp: u32) -> i32 = "SetConsoleOutputCP"
+    fn wide_len(s: Option<CPtr>, max: std.ffi.CSize) -> std.ffi.CSize = "wcsnlen"
+}
+
+/// Win32 の呼び出しが返したエラー番号。
+@derive(Eq, Show)
+pub struct Win32Error { code: u32 }
+
+priv const CRED_TYPE_GENERIC: u32 = 1
+priv const CRED_PERSIST_LOCAL_MACHINE: u32 = 2
+priv const ERROR_NOT_FOUND: u32 = 1168
+priv const LMEM_ZEROINIT: u32 = 0x40
+priv const TOKEN_QUERY: u32 = 0x8
+priv const TOKEN_USER_CLASS: i32 = 1
+/// `DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION`: 親フォルダーからの継承を断つ。
+priv const PROTECTED_DACL: u32 = 0x8000_0004
+
+priv fn wide(s: str) -> Vec<u16> {
+    let out = std.utf16.utf8_to_utf16(s)
+    out.push(0)
+    out
+}
+
+priv fn wide_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for u in wide(s) {
+        out.push((u & 0xff).to_u8())
+        out.push((u >> 8).to_u8())
+    }
+    out
+}
+
+priv fn read_bytes(p: u64, n: u64) -> Vec<u8> needs { Kernel } {
+    let out: Vec<u8> = []
+    for _i in 0..n { out.push(0) }
+    if n > 0 { let _ = Kernel.copy_out(mut out, ptr(p), std.ffi.CSize.from_u64(n)) }
+    out
+}
+
+/// C 側の関数が構造体の中から指せるように、`bytes` を LocalAlloc した領域へ写す。
+priv fn lend_bytes(bytes: [u8]) -> u64 needs { Kernel } {
+    let p = Kernel.local_alloc(LMEM_ZEROINIT, bytes.len() + 2)
+    if bytes.len() > 0 && !(p is .None) { let _ = Kernel.copy_in(p, bytes, std.ffi.CSize.from_u64(bytes.len())) }
+    addr(p)
+}
+
+/// 領域を 0 で上書きしてから解放する。
+priv fn wipe_free(p: u64, n: u64) needs { Kernel } {
+    if p != 0 {
+        let zero: Vec<u8> = []
+        for _i in 0..n { zero.push(0) }
+        if n > 0 { let _ = Kernel.copy_in(ptr(p), zero, std.ffi.CSize.from_u64(n)) }
+        let _ = Kernel.local_free(ptr(p))
+    }
+}
+
+pub fn cred_write(target: str, user: str, secret: str) needs { Advapi, Kernel } fails { Win32Error } {
+    let t = lend_bytes(wide_bytes(target))
+    let u = lend_bytes(wide_bytes(user))
+    let b = lend_bytes(secret)
+    let cred = Credential {
+        flags: 0, kind: CRED_TYPE_GENERIC, target_name: t, comment: 0, last_written: 0,
+        blob_size: secret.len().to_u32(), pad0: 0, blob: b, persist: CRED_PERSIST_LOCAL_MACHINE,
+        attribute_count: 0, attributes: 0, target_alias: 0, user_name: u,
+    }
+    let ok = Advapi.cred_write(cred, 0)
+    let code: u32 = if ok == 0 { Kernel.get_last_error() } else { 0 }
+    wipe_free(b, secret.len())
+    wipe_free(t, 0)
+    wipe_free(u, 0)
+    if code != 0 { fail Win32Error { code } }
+}
+
+/// 資格情報の中身。登録が無ければ `.None`。
+pub fn cred_read(target: str) -> Option<Vec<u8>> needs { Advapi, Kernel } fails { Win32Error } {
+    let p: u64 = 0
+    if Advapi.cred_read(wide(target), CRED_TYPE_GENERIC, 0, mut p) == 0 {
+        let code = Kernel.get_last_error()
+        if code != ERROR_NOT_FOUND { fail Win32Error { code } }
+        return .None
+    }
+    let head = read_bytes(p, 80)
+    let secret = read_bytes(std.bytes.load_u64_le(head, 40), std.bytes.load_u32_le(head, 32).to_u64())
+    Advapi.cred_free(ptr(p))
+    .Some(secret)
+}
+
+/// 資格情報を消す。消したら `true`、元から無ければ `false`。
+pub fn cred_delete(target: str) -> bool needs { Advapi, Kernel } fails { Win32Error } {
+    if Advapi.cred_delete(wide(target), CRED_TYPE_GENERIC, 0) != 0 { return true }
+    let code = Kernel.get_last_error()
+    if code != ERROR_NOT_FOUND { fail Win32Error { code } }
+    false
+}
+
+/// `path` の ACL を、いまのユーザーだけがフルコントロールを持つ形に置き換える。
+pub fn restrict_to_current_user(path: str) needs { Advapi, Kernel } fails { Win32Error } {
+    let code = restrict(path)
+    if code != 0 { fail Win32Error { code } }
+}
+
+priv fn restrict(path: str) -> u32 needs { Advapi, Kernel } {
+    let token: u64 = 0
+    if Advapi.open_process_token(Kernel.get_current_process(), TOKEN_QUERY, mut token) == 0 { return Kernel.get_last_error() }
+    // TOKEN_USER の先頭は、同じバッファー内の SID を指すポインター。
+    let buf: Vec<u8> = []
+    for _i in 0u64..256 { buf.push(0) }
+    let needed: u32 = 0
+    let got = Advapi.get_token_information(token, TOKEN_USER_CLASS, mut buf, 256, mut needed)
+    let err: u32 = if got == 0 { Kernel.get_last_error() } else { 0 }
+    let _ = Kernel.close_handle(token)
+    if err != 0 { return err }
+    let sid_text: u64 = 0
+    if Advapi.sid_to_string(ptr(std.bytes.load_u64_le(buf, 0)), mut sid_text) == 0 { return Kernel.get_last_error() }
+    let units = Kernel.wide_len(ptr(sid_text), std.ffi.CSize.from_u64(256)).to_u64()
+    let raw = read_bytes(sid_text, units * 2)
+    let _ = Kernel.local_free(ptr(sid_text))
+    let sid = ""
+    for i in 0..units { sid.push_byte(raw[i * 2] & 127) }
+    let descriptor: u64 = 0
+    if Advapi.sddl_to_descriptor(wide("D:P(A;;FA;;;$sid)"), 1, mut descriptor, .None) == 0 { return Kernel.get_last_error() }
+    let ok = Advapi.set_file_security(wide(path), PROTECTED_DACL, ptr(descriptor))
+    let set_err: u32 = if ok == 0 { Kernel.get_last_error() } else { 0 }
+    let _ = Kernel.local_free(ptr(descriptor))
+    set_err
+}

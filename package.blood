@@ -1,0 +1,30 @@
+/// RedmineCLI: Redmine のチケットを操作する gh 風のコマンドラインツール。
+Package {
+    name: "redmine"
+    src: "src"
+    entry: "redmine.main"
+    version: "0.9.3"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "yaml", source: .Blood }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+    ffi: Ffi {
+        symbols: [
+            // 資格情報マネージャー (advapi32)
+            "CredReadW", "CredWriteW", "CredDeleteW", "CredFree",
+            // credentials.yml の ACL (advapi32)
+            "OpenProcessToken", "GetTokenInformation", "ConvertSidToStringSidW",
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW", "SetFileSecurityW",
+            // C 側のメモリとハンドル (kernel32 と CRT)
+            "GetLastError", "GetCurrentProcess", "CloseHandle", "LocalAlloc", "LocalFree", "memcpy", "wcsnlen",
+            "GetConsoleOutputCP", "SetConsoleOutputCP",
+        ]
+        windows: Link { libs: ["advapi32"] }
+    }
+}

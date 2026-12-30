@@ -1,0 +1,137 @@
+/// 添付ファイルの一覧、表示、ダウンロードと、画像の表示。
+namespace redmine
+
+/// 添付 1 件の上限。応答は全体をメモリーに載せる。
+priv const MAX_DOWNLOAD: u64 = 1_073_741_824
+
+pub fn attachment_table(items: Vec<Attachment>, format: str) -> str needs { std.sys.Clock } {
+    let rows: Vec<Vec<str>> = [["ID", "FILENAME", "SIZE", "TYPE", "AUTHOR", "CREATED"]]
+    for x in items {
+        rows.push(["#${x.id}", x.filename.clone(), file_size(x.filesize), x.content_type.clone() ?? "-", name_or(x.author, "-"), show_time(x.created_on, format)])
+    }
+    table(rows, 1, 0)
+}
+
+pub fn issue_attachment_list(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let id = parse_id(a.operands[0], "issue ID")?
+    let s = open_session(verbose)?
+    let raw = get_issue(s, id, "attachments")?
+    let items = decode<Issue>(raw)?.attachments
+    if wants_json(s, a) { return say_json(if items.is_empty() { "[]" } else { unwrap_json(raw, "attachments")? })? }
+    if items.is_empty() { return say("No attachments found.\n")? }
+    say(attachment_table(items, s.config.time_format))?
+}
+
+priv fn get_attachment(s: Session, id: u64) -> str needs { App } fails { Failure } {
+    let text = try { get(s, "attachments/$id.json")? } catch {
+        Failure { http_status: 404, .. } => fail failure("Attachment #$id not found."),
+        e => fail e,
+    }
+    unwrap_json(text, "attachment")?
+}
+
+pub fn attachment_view(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let id = parse_id(a.operands[0], "attachment ID")?
+    let s = open_session(verbose)?
+    let raw = get_attachment(s, id)?
+    if wants_json(s, a) { return say_json(raw)? }
+    let x = decode<Attachment>(raw)?
+    let out = "Attachment #${x.id}\n\nFilename:    ${clean(x.filename, false)}\nSize:        ${file_size(x.filesize)}\nType:        ${clean(x.content_type.clone() ?? "-", false)}\n"
+    out.push("Author:      ${clean(name_or(x.author, "-"), false)}\nCreated:     ${show_time(x.created_on, s.config.time_format)}\nDescription: ${clean(x.description.clone() ?? "-", false)}\n")
+    say(out)?
+}
+
+/// 応答の `content_url` は使わず、常に設定済みの URL から読み始める。転送の扱いは `download` を参照。
+priv fn fetch_attachment(s: Session, x: Attachment) -> Vec<u8> needs { App } fails { Failure } {
+    let name = ""
+    std.url.encode_component(mut name, x.filename)
+    download(s, "attachments/download/${x.id}/$name", MAX_DOWNLOAD)?
+}
+
+/// サーバーが付けた名前から、フォルダーの外を指せないファイル名を作る。
+pub fn safe_filename(name: str) -> str {
+    let out = ""
+    for c in clean(name, false).chars() {
+        if c == '/' || c == '\\' { out = "" } else if c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' { out.push("_") } else { out.push_char(c) }
+    }
+    out = std.text.trim_matches(out, " .")
+    if out.is_empty() { return "attachment" }
+    // CON や NUL.txt は Windows ではファイルにならない。
+    let stem = std.text.split(out, ".")[0].clone()
+    let device = false
+    for d in ["CON", "PRN", "AUX", "NUL"] { if same(stem, d) { device = true } }
+    if stem.len() == 4 && is_number(stem[3..4]) && (std.text.ascii_lower_str(stem).starts_with("com") || std.text.ascii_lower_str(stem).starts_with("lpt")) { device = true }
+    if device { "_$out" } else { out }
+}
+
+priv fn save(path: str, move bytes: Vec<u8>) needs { std.sys.Fs } fails { Failure } {
+    try { std.sys.Fs.write_atomic(path, bytes)? } catch { e => fail failure(io_message(e)) }
+}
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } fails { Failure } {
+    try { std.sys.Fs.exists(path)? } catch { e => fail failure(io_message(e)) }
+}
+
+priv fn output_dir(a: Args) -> str needs { std.sys.Fs } fails { Failure } {
+    let dir = if a.text("output").is_empty() { "." } else { a.text("output") }
+    try { std.sys.Fs.make_dir_all(dir)? } catch { e => fail failure(io_message(e)) }
+    dir
+}
+
+pub fn attachment_download(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let id = parse_id(a.operands[0], "attachment ID")?
+    let s = open_session(verbose)?
+    let x = decode<Attachment>(get_attachment(s, id)?)?
+    let path = std.path.join(output_dir(a)?, safe_filename(x.filename))
+    if file_exists(path)? && !a.has("force") { fail failure("File '$path' already exists. Use --force to overwrite.") }
+    save(path, fetch_attachment(s, x)?)?
+    say("✓ Downloaded to: $path\n")?
+}
+
+/// `photo.png` が既にあれば `photo_1.png`、`photo_2.png` と空きを探す。
+priv fn free_path(dir: str, name: str) -> str needs { std.sys.Fs } fails { Failure } {
+    let path = std.path.join(dir, name)
+    let stem = name.clone()
+    let ext = ""
+    let dot = std.text.rfind(name, ".") ?? 0
+    if dot > 0 {
+        stem = name[0..dot].clone()
+        ext = name[dot..name.len()].clone()
+    }
+    let n: u64 = 0
+    while file_exists(path)? {
+        n += 1
+        path = std.path.join(dir, "${stem}_$n$ext")
+    }
+    path
+}
+
+pub fn issue_attachment_download(a: Args, verbose: bool) needs { App } fails { Failure } {
+    let id = parse_id(a.operands[0], "issue ID")?
+    let s = open_session(verbose)?
+    let items = decode<Issue>(get_issue(s, id, "attachments")?)?.attachments
+    if items.is_empty() { return say("No attachments found.\n")? }
+    let dir = output_dir(a)?
+    for x in items {
+        let bytes = fetch_attachment(s, x)?
+        let path = free_path(dir, safe_filename(x.filename))?
+        save(path, move bytes)?
+        say("✓ Downloaded to: $path\n")?
+    }
+}
+
+/// チケットに付いた画像を Sixel で書く。読めない画像は警告して飛ばす。
+pub fn show_images(s: Session, issue: Issue) needs { App } fails { Failure } {
+    for x in issue.attachments {
+        if !(x.content_type.clone() ?? "").starts_with("image/") { continue }
+        let name = clean(x.filename, false)
+        let bytes = fetch_attachment(s, x)?
+        let art = try { sixel_image(bytes)? } catch {
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                say_err("Warning: cannot display '$name' (unsupported or broken image)")
+                continue
+            }
+        }
+        say("\n$art\n[Image: $name]\n")?
+    }
+}

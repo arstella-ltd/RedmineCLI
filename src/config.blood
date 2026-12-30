@@ -1,0 +1,281 @@
+/// `config.yml` (秘密でない設定) と `credentials.yml` (`--insecure-storage` のときだけの API キー)。
+namespace redmine
+
+pub struct Profile {
+    name: str,
+    url: str = "",
+    /// `keyring` または `file`。
+    auth_storage: str = "keyring",
+    user_name: str = "",
+    default_project: str = "",
+}
+
+pub struct Config {
+    current_profile: str = "",
+    time_format: str = "relative",
+    output_format: str = "table",
+    page_size: u64 = 30,
+    profiles: Vec<Profile> = [],
+}
+
+pub struct ApiKey {
+    value: str,
+    /// `env`、`keyring`、`file` のどれか。
+    source: str,
+}
+
+pub fn config_dir() -> str needs { std.sys.Env } fails { Failure } {
+    if std.sys.Env.var_non_empty("REDMINE_CONFIG_DIR") is .Some(dir) { return dir }
+    if std.os.target() is .Windows {
+        let .Some(base) = std.sys.Env.var_non_empty("APPDATA") else { fail failure("APPDATA is not set. Set REDMINE_CONFIG_DIR to choose a config directory.") }
+        return std.path.join(base, "redmine")
+    }
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { fail failure("HOME is not set. Set REDMINE_CONFIG_DIR to choose a config directory.") }
+    std.path.join(home, ".config/redmine")
+}
+
+priv fn read_optional(path: str) -> str needs { std.sys.Fs } fails { Failure } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => "",
+        std.sys.IoError { path: p, kind } => fail failure(io_message(std.sys.IoError { path: p, kind })),
+        std.Malformed { .. } => fail failure("$path is not valid UTF-8"),
+    }
+}
+
+priv fn parse_yaml(text: str, path: str) -> yaml.Doc fails { Failure } {
+    try { yaml.parse_with(text, .{ allow_duplicate_keys: false })? } catch {
+        yaml.Error { .. } => fail failure("$path is not valid YAML"),
+    }
+}
+
+/// 写像 `id` の `key` にある文字列。無いときと `null` のときは空文字列。
+priv fn yaml_str(doc: yaml.Doc, id: yaml.NodeId, key: str) -> str {
+    match doc.get(id, key) {
+        .Some(node) => if doc.is_null(node) { "" } else { doc.as_str(node) ?? "" },
+        .None => "",
+    }
+}
+
+pub fn parse_config(text: str, path: str) -> Config fails { Failure } {
+    let config = Config {}
+    if text.trim().is_empty() { return config }
+    let doc = parse_yaml(text, path)?
+    let .Some(root) = doc.root_id() else { return config }
+    config.current_profile = yaml_str(doc, root, "current_profile")
+    let time_format = yaml_str(doc, root, "time_format")
+    if !time_format.is_empty() { config.time_format = time_format }
+    let output_format = yaml_str(doc, root, "output_format")
+    if !output_format.is_empty() { config.output_format = output_format }
+    let page_size = yaml_str(doc, root, "page_size")
+    if !page_size.is_empty() { config.page_size = parse_page_size(page_size)? }
+    if doc.get(root, "profiles") is .Some(profiles) {
+        let next = doc.first_child(profiles)
+        while next is .Some(key) {
+            let .Some(value) = doc.next_child(profiles, key) else { break }
+            let p = Profile {
+                name: doc.as_str(key) ?? "",
+                url: yaml_str(doc, value, "url"),
+                user_name: yaml_str(doc, value, "user_name"),
+                default_project: yaml_str(doc, value, "default_project"),
+            }
+            let storage = yaml_str(doc, value, "auth_storage")
+            if !storage.is_empty() { p.auth_storage = storage }
+            if p.auth_storage != "keyring" && p.auth_storage != "file" {
+                fail failure("$path: profile '${p.name}' has an unknown auth_storage '${p.auth_storage}' (expected keyring or file)")
+            }
+            config.profiles.push(move p)
+            next = doc.next_child(profiles, value)
+        }
+    }
+    config
+}
+
+pub fn parse_page_size(text: str) -> u64 fails { Failure } {
+    let n = std.num.parse_u64(text) ?? 0
+    if n < 1 || n > 100 { fail failure("page_size must be between 1 and 100") }
+    n
+}
+
+/// YAML の二重引用符つきスカラー。JSON の文字列はそのまま YAML 1.2 の文字列になる。
+priv fn quoted(s: str) -> str { std.json.encode(s) }
+
+pub fn render_config(c: Config) -> str {
+    let out = "current_profile: ${quoted(c.current_profile)}\n"
+    out.push("time_format: ${quoted(c.time_format)}\n")
+    out.push("output_format: ${quoted(c.output_format)}\n")
+    out.push("page_size: ${c.page_size}\n")
+    out.push(if c.profiles.is_empty() { "profiles: {}\n" } else { "profiles:\n" })
+    for p in c.profiles {
+        out.push("  ${quoted(p.name)}:\n")
+        out.push("    url: ${quoted(p.url)}\n")
+        out.push("    auth_storage: ${quoted(p.auth_storage)}\n")
+        if !p.user_name.is_empty() { out.push("    user_name: ${quoted(p.user_name)}\n") }
+        if !p.default_project.is_empty() { out.push("    default_project: ${quoted(p.default_project)}\n") }
+    }
+    out
+}
+
+pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let path = std.path.join(config_dir()?, "config.yml")
+    parse_config(read_optional(path)?, path)?
+}
+
+pub fn save_config(c: Config) needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let dir = config_dir()?
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(std.path.join(dir, "config.yml"), render_config(c))?
+    } catch { e => fail failure(io_message(e)) }
+}
+
+pub fn find_profile(c: Config, name: str) -> Option<Profile> {
+    for p in c.profiles { if p.name == name { return .Some(p.clone()) } }
+    .None
+}
+
+/// 環境変数の API キー。空白だけなら無いものとする。
+priv fn env_key() -> Option<str> needs { std.sys.Env } {
+    let key = (std.sys.Env.var_non_empty("REDMINE_API_KEY") ?? "").trim().clone()
+    if key.is_empty() { .None } else { .Some(key) }
+}
+
+/// 接続先を決める。`REDMINE_URL` は `REDMINE_API_KEY` もあるときだけ使う。保存済みのキーを別のサーバーへ送らないため。
+/// 接続先がまだ無ければ `.None`。
+pub fn find_target(c: Config) -> Option<Profile> needs { std.sys.Env } fails { Failure } {
+    if env_key() is .Some(_) && std.sys.Env.var_non_empty("REDMINE_URL") is .Some(raw) {
+        let url = try { normalize_url(raw)? } catch { Failure { message, .. } => fail failure("REDMINE_URL: $message") }
+        if find_profile(c, c.current_profile) is .Some(p) { if p.url == url { return .Some(p) } }
+        return .Some(Profile { name: "(REDMINE_URL)", url })
+    }
+    let .Some(p) = find_profile(c, c.current_profile) else { return .None }
+    if p.url.is_empty() { .None } else { .Some(p) }
+}
+
+pub fn target_profile(c: Config) -> Profile needs { std.sys.Env } fails { Failure } {
+    let .Some(p) = find_target(c)? else { fail failure("No active profile is configured. Run 'redmine auth login' first.") }
+    p
+}
+
+/// 同じ名前のプロファイルを置き換え、無ければ末尾へ足す。
+pub fn put_profile(mut c: Config, move p: Profile) {
+    let at = c.profiles.find_index({ (x: Profile) -> bool => x.name == p.name })
+    match at {
+        .Some(i) => { c.profiles[i] = p }
+        .None => c.profiles.push(p),
+    }
+}
+
+/// 比較と結合に使える形へそろえたサーバーの URL。サブパスは残し、末尾の `/` は落とす。
+pub fn normalize_url(text: str) -> str fails { Failure } {
+    let raw = text.trim()
+    let bad = "Invalid URL: '$raw'. Use a form such as https://redmine.example.com or https://example.com/redmine"
+    let url = try { std.url.parse(raw)? } catch { std.Malformed { .. } => fail failure(bad) }
+    let href = url.href()
+    if !(href.starts_with("http://") || href.starts_with("https://")) || href.contains("?") || href.contains("#") { fail failure(bad) }
+    if !url.username().is_empty() || !url.password().is_empty() { fail failure("The URL must not contain a user name or password") }
+    while href.ends_with("/") { href = href[0..href.len() - 1].clone() }
+    href
+}
+
+/// 保存したキーの見出し。確かめた URL を含めるので、`config.yml` の URL だけが変わっても別のサーバーへは送られない。
+pub fn key_account(p: Profile) -> str { "${p.url}|${p.name}" }
+
+priv struct Secret { account: str, value: str }
+
+priv fn load_credentials() -> Vec<Secret> needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let path = std.path.join(config_dir()?, "credentials.yml")
+    let text = read_optional(path)?
+    let out: Vec<Secret> = []
+    if text.trim().is_empty() { return out }
+    let doc = parse_yaml(text, path)?
+    let .Some(root) = doc.root_id() else { return out }
+    if doc.get(root, "profiles") is .Some(profiles) {
+        let next = doc.first_child(profiles)
+        while next is .Some(key) {
+            let .Some(value) = doc.next_child(profiles, key) else { break }
+            out.push(Secret { account: doc.as_str(key) ?? "", value: yaml_str(doc, value, "api_key") })
+            next = doc.next_child(profiles, value)
+        }
+    }
+    out
+}
+
+/// 秘密を書く前に、空の一時ファイルの権限を絞る。最後の改名で権限ごと置き換わる。
+priv fn save_credentials(secrets: Vec<Secret>) needs { std.sys.Env, std.sys.Fs, Keyring } fails { Failure } {
+    let dir = config_dir()?
+    let path = std.path.join(dir, "credentials.yml")
+    let text = "# Plain-text API keys saved by 'redmine auth login --insecure-storage'. Do not share this file.\nprofiles:\n"
+    for s in secrets { text.push("  ${quoted(s.account)}:\n    api_key: ${quoted(s.value)}\n") }
+    try {
+        if secrets.is_empty() {
+            if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+            return
+        }
+        std.sys.Fs.make_dir_all(dir)?
+        let file = std.sys.AtomicFile.create(path, 0o600)?
+        let error: Option<str> = try {
+            Keyring.protect(file.temp_path().to_str() ?? "")?
+            file.write_all(text)?
+            .None
+        } catch {
+            KeyringError { message } => .Some(message),
+            std.sys.IoError { path: p, kind } => .Some(io_message(std.sys.IoError { path: p, kind })),
+        }
+        if error is .Some(message) {
+            std.sys.AtomicFile.abort(move file)
+            fail failure(message)
+        }
+        std.sys.AtomicFile.commit(move file)?
+    } catch {
+        std.sys.IoError { path: p, kind } => fail failure(io_message(std.sys.IoError { path: p, kind })),
+        Failure { message, code, http_status } => fail Failure { message, code, http_status },
+    }
+}
+
+/// 見出しがプロファイル名だけの項目は、URL を記録しない古い形式。読まずに、書き直すときに消す。
+priv fn belongs_to(s: Secret, p: Profile) -> bool { s.account == key_account(p) || s.account == p.name }
+
+pub fn store_key(p: Profile, key: str) needs { std.sys.Env, std.sys.Fs, Keyring } fails { Failure } {
+    if p.auth_storage == "file" {
+        let secrets = load_credentials()?.filter({ (s: Secret) -> bool => !belongs_to(s, p) })
+        secrets.push(Secret { account: key_account(p), value: key.clone() })
+        save_credentials(secrets)?
+    } else {
+        try { Keyring.store(key_account(p), key)? } catch {
+            KeyringError { message } => fail failure("$message.\nThe API key was not saved. Set REDMINE_API_KEY, or rerun with --insecure-storage to store it in plain text."),
+        }
+    }
+}
+
+/// 保存先から API キーを消す。消したら `true`。
+pub fn forget_key(p: Profile, storage: str) -> bool needs { std.sys.Env, std.sys.Fs, Keyring } fails { Failure } {
+    if storage == "file" {
+        let secrets = load_credentials()?
+        let rest = secrets.filter({ (s: Secret) -> bool => !belongs_to(s, p) })
+        if rest.len() == secrets.len() { return false }
+        save_credentials(rest)?
+        true
+    } else {
+        try { Keyring.remove(key_account(p))? } catch { KeyringError { message } => fail failure("$message") }
+    }
+}
+
+/// 環境変数、次にプロファイルの保存先の順で API キーを探す。別の保存先へは切り替えない。
+pub fn find_key(p: Profile) -> ApiKey needs { std.sys.Env, std.sys.Fs, Keyring, Secrets } fails { Failure } {
+    let key = read_key(p)?
+    Secrets.hide(key.value)
+    key
+}
+
+priv fn read_key(p: Profile) -> ApiKey needs { std.sys.Env, std.sys.Fs, Keyring } fails { Failure } {
+    if env_key() is .Some(value) { return ApiKey { value, source: "env" } }
+    if p.auth_storage == "file" {
+        for s in load_credentials()? { if s.account == key_account(p) && !s.value.is_empty() { return ApiKey { value: s.value.clone(), source: "file" } } }
+    } else {
+        let found = try { Keyring.load(key_account(p))? } catch {
+            KeyringError { message } => fail failure("$message.\nSet REDMINE_API_KEY, or run 'redmine auth login --insecure-storage' to store the key in plain text."),
+        }
+        if found is .Some(value) { return ApiKey { value, source: "keyring" } }
+    }
+    fail failure("No API key is stored for profile '${p.name}' at ${p.url}. Run 'redmine auth login' or set REDMINE_API_KEY.")
+}

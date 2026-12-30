@@ -1,0 +1,29 @@
+/// 日時の表示。書式は `relative`、`absolute`、`utc` の 3 種類。
+namespace redmine
+
+pub fn show_time(value: Option<str>, format: str) -> str needs { std.sys.Clock } {
+    let .Some(text) = value else { return "-" }
+    let t = try { std.time.parse_rfc3339(text)? } catch { std.Malformed { .. } => return text.clone() }
+    if format == "utc" { return std.time.format_civil(std.time.utc(t), "%F %T UTC") }
+    if format == "absolute" {
+        let local = try { std.time.local(t)? } catch { std.sys.IoError { .. } => std.time.utc(t) }
+        return std.time.format_civil(local, "%F %H:%M")
+    }
+    relative_time((std.time.wall_ns() - t.ns) / 1_000_000_000)
+}
+
+pub fn relative_time(seconds: i64) -> str {
+    if seconds < 60 { return "less than a minute ago" }
+    let minutes = seconds / 60
+    if minutes < 60 { return about(minutes, "minute") }
+    let hours = minutes / 60
+    if hours < 24 { return about(hours, "hour") }
+    let days = hours / 24
+    if days < 30 { return about(days, "day") }
+    if days < 365 { return about(days / 30, "month") }
+    about(days / 365, "year")
+}
+
+priv fn about(n: i64, unit: str) -> str {
+    if n == 1 { "about 1 $unit ago" } else { "about $n ${unit}s ago" }
+}
