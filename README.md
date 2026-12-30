@@ -4,12 +4,11 @@ Redmineチケットをコマンドラインから管理するための、GitHub 
 
 ## 特徴
 
-- 🚀 **高速起動**: Native AOTコンパイルにより100ms以下での起動を実現
-- 🎯 **シンプルな操作**: `gh`コマンドと同様の直感的なコマンド体系
-- 🌍 **クロスプラットフォーム**: Windows、macOS、Linux対応
-- 🔒 **セキュア**: APIキーによる安全な認証
-- 📦 **軽量**: 10MB以下の単一実行ファイル（.NETランタイム不要）
-- 🖼️ **画像表示**: Sixelプロトコル対応ターミナルでの画像インライン表示
+- `gh` コマンドと同様のコマンド体系
+- Windows、macOS、Linux に対応した単一の実行ファイル（追加のランタイムは不要）
+- API キーは OS のキーリング（Windows の資格情報マネージャー、macOS のキーチェーン、Linux の Secret Service）に保存
+- 一覧と詳細の JSON 出力
+- Sixel 対応ターミナルでの画像表示
 
 ## インストール
 
@@ -60,37 +59,58 @@ sudo mv redmine /usr/local/bin/
 
 ### ソースからビルド
 
-```bash
-git clone https://github.com/yourname/RedmineCLI.git
-cd RedmineCLI
-dotnet publish -c Release -r <RID> -p:PublishAot=true -p:StripSymbols=true
-```
+[Rust](https://www.rust-lang.org/ja/tools/install) 1.89 以降と C コンパイラーが必要です。
 
-RID (Runtime Identifier)
-- Windows: `win-x64`
-- macOS: `osx-x64` または `osx-arm64`
-- Linux: `linux-x64` または `linux-arm64`
+```bash
+git clone https://github.com/arstella-ltd/RedmineCLI.git
+cd RedmineCLI
+cargo build --release
+# target/release/redmine（Windows では redmine.exe）ができます
+```
 
 ## 使い方
 
 ### 認証
 
 ```bash
-# Redmineサーバーに接続
+# Redmine サーバーに接続（URL と API キーを入力）
 redmine auth login
+
+# サブパスにある Redmine に、名前を付けたプロファイルで接続
+redmine auth login --url https://example.com/redmine --profile work
+
+# API キーを標準入力から渡す
+redmine auth login --url https://redmine.example.com --with-token < api-key.txt
 
 # 接続状態を確認
 redmine auth status
 
-# ログアウト
+# 保存した API キーを削除
 redmine auth logout
+redmine auth logout --profile work
 ```
+
+API キーは OS のキーリングに保存します。キーリングを使えない場合はエラーで終了し、平文では保存しません。
+平文での保存を選ぶ場合は `--insecure-storage` を付けます。このときだけ、所有者のみが読める `credentials.yml` に保存します。
+
+CI などでは、次の環境変数で保存済みの設定より優先して接続できます。
+
+```bash
+export REDMINE_URL=https://redmine.example.com
+export REDMINE_API_KEY=...
+redmine issue list
+```
+
+`REDMINE_URL` は `REDMINE_API_KEY` と一緒に指定した場合だけ有効です。保存済みの API キーを別のサーバーへ送らないためです。
 
 ### チケット管理
 
 ```bash
-# チケット一覧を表示（デフォルト：自分に割り当てられたもの）
+# 未完了のチケット一覧を表示
 redmine issue list
+
+# 自分に割り当てられたもの
+redmine issue list --assignee @me
 
 # 特定のステータスでフィルタ
 redmine issue list --status=open
@@ -121,15 +141,18 @@ redmine issue view 12345 --comments
 # または
 redmine issue view 12345 -c
 
-# 新しいチケットを作成
+# 添付画像を表示（Sixel 対応ターミナル）
+redmine issue view 12345 --image
+
+# 新しいチケットを作成（足りない項目は対話で入力）
 redmine issue create
+redmine issue create --project my-project --subject "件名" --assignee @me
 
 # チケットを更新
 redmine issue edit 12345 --status=closed
 
-# チケットのタイトルを更新
-redmine issue edit 12345 --title "新しいタイトル"
-redmine issue edit 12345 -t "新しいタイトル"
+# チケットの件名を更新（--title も使えます）
+redmine issue edit 12345 --subject "新しい件名"
 
 # チケットの説明を更新
 redmine issue edit 12345 --description "新しい説明文"
@@ -143,14 +166,23 @@ redmine issue edit 12345 -D description.md
 echo "新しい説明文" | redmine issue edit 12345 -D -
 
 # 複数のフィールドを同時に更新
-redmine issue edit 12345 --status=resolved --add-assignee=@me --description "問題を解決しました"
+redmine issue edit 12345 --status=resolved --assignee=@me --done-ratio 100 --notes "問題を解決しました"
 
 # 担当者を設定
-redmine issue edit 12345 --add-assignee=@me
-redmine issue edit 12345 --add-assignee=john.doe
+redmine issue edit 12345 --assignee john.doe
 
-# 担当者を削除
-redmine issue edit 12345 --remove-assignee
+# 空文字列を渡すと、担当者、対象バージョン、説明を消去
+redmine issue edit 12345 --assignee ""
+redmine issue edit 12345 --version ""
+
+# チケットを完了にする（複数指定可）
+redmine issue close 12345 12346 --comment "対応しました"
+
+# 添付ファイルの一覧とダウンロード
+redmine issue attachment list 12345
+redmine issue attachment download 12345 --all --output ./files
+redmine attachment view 678
+redmine attachment download 678
 
 # コメントを追加
 redmine issue comment 12345 --message "作業を開始しました"
@@ -172,28 +204,33 @@ cat description.md | redmine issue comment 12345 -D -
 redmine issue comment 12345 -m "説明を更新しました" --description "新しい説明文"
 ```
 
-### 優先度管理
+### 一覧の取得
 
 ```bash
-# 優先度一覧を表示
+redmine project list
+redmine user list
+redmine status list
 redmine priority list
-
-# JSON形式で出力
-redmine priority list --json
+redmine version list --project my-project
 ```
+
+`--json` を付けると JSON で出力します。
 
 ### 設定
 
 ```bash
-# 設定値を変更
-redmine config set default-project myproject
-
-# 設定値を確認
-redmine config get default-project
-
-# すべての設定を表示
+redmine config set default_project my-project
+redmine config get default_project
 redmine config list
 ```
+
+| キー | 値 |
+| --- | --- |
+| `time_format` | 時刻の表示形式。`relative`、`absolute`、`utc` |
+| `output_format` | 出力形式の既定値。`table`、`json` |
+| `page_size` | `issue list` の件数の既定値。1 から 100 |
+| `default_project` | 使用中のプロファイルの既定のプロジェクト |
+| `current_profile` | 使用するプロファイル |
 
 ## Sixelプロトコルサポート
 
@@ -207,20 +244,30 @@ RedmineCLIは、Sixelプロトコル対応ターミナルでチケットに添�
 - mlterm
 - xterm (sixel有効化時)
 
-### 有効化方法
+### 使い方
 
-Sixelサポートは自動的に検出されますが、手動で有効化する場合は以下の環境変数を設定してください：
+`--image` を付けたときだけ画像を表示します。
 
 ```bash
-export SIXEL_SUPPORT=1
+redmine issue view 12345 --image
+redmine attachment view 678 --image
 ```
 
 ## 設定ファイル
 
-設定ファイルは以下の場所に保存されます。
+設定は次のディレクトリに保存します。環境変数 `REDMINE_CONFIG_DIR` で変更できます。
 
-- Windows: `%APPDATA%\redmine\config.yml`
-- macOS/Linux: `~/.config/redmine/config.yml`
+- Windows: `%APPDATA%\redmine`
+- macOS/Linux: `~/.config/redmine`
+
+| ファイル | 内容 |
+| --- | --- |
+| `config.yml` | 接続先、ユーザー名、表示の設定。API キーは含みません |
+| `credentials.yml` | `--insecure-storage` を付けた場合だけ作られる、平文の API キー。接続先の URL と組で保存し、`config.yml` の URL と一致しなければ使いません |
+
+### C# 版からの移行
+
+接続先と設定は、C# 版の `config.yml` から引き継ぎます。API キーは引き継がないため、`redmine auth login` をもう一度実行してください。
 
 ## その他のコマンド
 
@@ -232,27 +279,25 @@ redmine --help
 redmine --version
 redmine --license
 
-# 詳細なエラー情報（スタックトレース）を表示
+# HTTP の要求と詳細なエラー情報を表示（API キーは表示しません）
 redmine --verbose <command>
 
 # AIエージェント向けの使用方法情報を出力
 redmine llms
 ```
 
+`redmine <name>` は、`redmine-<name>` という名前の実行ファイルがあれば拡張機能として起動します。作り方は [docs/EXTENSION.md](docs/EXTENSION.md) を参照してください。
+
 ## 開発
 
-### 必要な環境
-
-- .NET 9 SDK
-- Visual Studio 2022 または VS Code
-
-### ビルド
-
 ```bash
-dotnet build
-dotnet test
-dotnet run -- --help
+cargo run -- --help
+cargo test
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
 ```
+
+依存クレートを変更したら、`python scripts/third-party-notices.py` で `THIRD-PARTY-NOTICES.txt` を更新してください。
 
 ## ライセンス
 

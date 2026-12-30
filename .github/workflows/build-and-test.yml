@@ -6,10 +6,16 @@ on:
   pull_request:
     branches: [ master, main ]
 
+permissions:
+  contents: read
+
 env:
-  DOTNET_VERSION: '9.0.x'
-  DOTNET_CLI_TELEMETRY_OPTOUT: 1
-  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
+  RUST_VERSION: '1.101.0'
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   test:
@@ -18,292 +24,102 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-    
+
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
 
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
+    - name: Setup Rust
+      run: |
+        rustup toolchain install "$RUST_VERSION" --profile minimal
+        rustup default "$RUST_VERSION"
 
-    - name: Cache NuGet packages
-      uses: actions/cache@v4
-      with:
-        path: ~/.nuget/packages
-        key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', '**/*.csproj') }}
-        restore-keys: |
-          ${{ runner.os }}-nuget-
-
-    - name: Restore dependencies
-      run: dotnet restore
-
-    - name: Build solution
-      run: dotnet build --configuration Release --no-restore
+    - name: Cache dependencies
+      uses: Swatinem/rust-cache@v2
 
     - name: Run tests
-      run: dotnet test --configuration Release --no-build --verbosity normal --collect:"XPlat Code Coverage" --results-directory ./TestResults
+      run: cargo test --locked
 
-    - name: Install ReportGenerator
-      if: matrix.os == 'ubuntu-latest'
-      run: dotnet tool install --global dotnet-reportgenerator-globaltool
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
 
-    - name: Generate coverage report
-      if: matrix.os == 'ubuntu-latest'
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Rust
       run: |
-        reportgenerator \
-          -reports:"TestResults/**/coverage.cobertura.xml" \
-          -targetdir:"coveragereport" \
-          -reporttypes:"Html;Cobertura;MarkdownSummaryGithub;TextSummary"
+        rustup toolchain install "$RUST_VERSION" --profile minimal --component llvm-tools
+        rustup default "$RUST_VERSION"
 
-    - name: Display coverage summary
-      if: matrix.os == 'ubuntu-latest'
-      run: cat coveragereport/Summary.txt
+    - name: Cache dependencies
+      uses: Swatinem/rust-cache@v2
 
-    - name: Add coverage summary to job summary
-      if: matrix.os == 'ubuntu-latest'
-      run: |
-        echo "## 📊 Code Coverage Report" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        cat coveragereport/SummaryGithub.md >> $GITHUB_STEP_SUMMARY
-
-    - name: Upload coverage report artifact
-      if: matrix.os == 'ubuntu-latest'
-      uses: actions/upload-artifact@v4
+    - name: Install cargo-llvm-cov
+      uses: taiki-e/install-action@v2
       with:
-        name: coverage-report
-        path: coveragereport/
-        retention-days: 7
+        tool: cargo-llvm-cov
+
+    - name: Measure coverage
+      run: |
+        cargo llvm-cov --locked --no-report
+        cargo llvm-cov report --cobertura --output-path cobertura.xml
+        {
+          echo '## Code Coverage'
+          echo '```'
+          cargo llvm-cov report
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Check coverage threshold
+      run: cargo llvm-cov report --summary-only --fail-under-lines 70
 
     - name: Upload coverage reports to Codecov
-      if: matrix.os == 'ubuntu-latest'
       uses: codecov/codecov-action@v4
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
-        files: 'coveragereport/Cobertura.xml'
+        files: cobertura.xml
         fail_ci_if_error: false
 
-  build-native:
-    name: Native AOT Build - ${{ matrix.config.name }}
+  build:
+    name: Release Build - ${{ matrix.config.rid }}
     runs-on: ${{ matrix.config.os }}
     strategy:
       matrix:
         config:
-          - name: "Windows x64"
-            os: windows-latest
-            rid: win-x64
-            output: redmine.exe
-          - name: "macOS x64"
-            os: macos-latest
-            rid: osx-x64
-            output: redmine
-          - name: "macOS ARM64"
-            os: macos-latest
-            rid: osx-arm64
-            output: redmine
-          - name: "Linux x64"
-            os: ubuntu-latest
-            rid: linux-x64
-            output: redmine
-          - name: "Linux ARM64"
-            os: ubuntu-24.04-arm
-            rid: linux-arm64
-            output: redmine
+          - { os: windows-latest, rid: win-x64, target: x86_64-pc-windows-msvc, output: redmine.exe }
+          - { os: macos-latest, rid: osx-x64, target: x86_64-apple-darwin, output: redmine }
+          - { os: macos-latest, rid: osx-arm64, target: aarch64-apple-darwin, output: redmine }
+          - { os: ubuntu-latest, rid: linux-x64, target: x86_64-unknown-linux-gnu, output: redmine }
+          - { os: ubuntu-24.04-arm, rid: linux-arm64, target: aarch64-unknown-linux-gnu, output: redmine }
 
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
 
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
+    - name: Setup Rust
+      run: |
+        rustup toolchain install "$RUST_VERSION" --profile minimal --target ${{ matrix.config.target }}
+        rustup default "$RUST_VERSION"
+
+    - name: Cache dependencies
+      uses: Swatinem/rust-cache@v2
       with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
+        key: ${{ matrix.config.target }}
 
-    - name: Cache NuGet packages
-      uses: actions/cache@v4
-      with:
-        path: ~/.nuget/packages
-        key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', '**/*.csproj') }}
-        restore-keys: |
-          ${{ runner.os }}-nuget-
+    - name: Build
+      run: cargo build --release --locked --target ${{ matrix.config.target }}
 
-    - name: Restore dependencies
-      run: dotnet restore
-
-    - name: Publish Native AOT
+    - name: Run the binary
       run: |
-        dotnet publish RedmineCLI/RedmineCLI.csproj -c Release -r ${{ matrix.config.rid }} -p:PublishAot=true -p:StripSymbols=true --self-contained -o publish/${{ matrix.config.rid }}
-
-    - name: Check binary size (Unix)
-      if: runner.os != 'Windows'
-      run: |
-        if [[ "$RUNNER_OS" == "macOS" ]]; then
-          BINARY_SIZE=$(stat -f%z "publish/${{ matrix.config.rid }}/${{ matrix.config.output }}")
-        else
-          BINARY_SIZE=$(stat -c%s "publish/${{ matrix.config.rid }}/${{ matrix.config.output }}")
-        fi
-        BINARY_SIZE_MB=$((BINARY_SIZE / 1024 / 1024))
-        echo "Binary size: ${BINARY_SIZE_MB}MB"
-        if [ $BINARY_SIZE_MB -gt 20 ]; then
-          echo "Warning: Binary size exceeds 20MB target"
-        fi
-
-    - name: Check binary size (Windows)
-      if: runner.os == 'Windows'
-      run: |
-        $BinarySize = (Get-Item "publish/${{ matrix.config.rid }}/${{ matrix.config.output }}").Length
-        $BinarySizeMB = [math]::Round($BinarySize / 1024 / 1024, 2)
-        Write-Output "Binary size: ${BinarySizeMB}MB"
-        if ($BinarySizeMB -gt 20) {
-          Write-Output "Warning: Binary size exceeds 20MB target"
-        }
-
-    - name: Test binary execution
-      # Skip execution test for cross-compiled architectures
-      if: |
-        !(matrix.config.os == 'ubuntu-latest' && matrix.config.rid == 'linux-arm64') &&
-        !(matrix.config.os == 'macos-latest' && matrix.config.rid == 'osx-arm64' && runner.arch != 'ARM64')
-      run: publish/${{ matrix.config.rid }}/${{ matrix.config.output }} --version
+        binary=target/${{ matrix.config.target }}/release/${{ matrix.config.output }}
+        wc -c "$binary"
+        "$binary" --version
 
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
         name: redmine-cli-${{ matrix.config.rid }}
-        path: publish/${{ matrix.config.rid }}/${{ matrix.config.output }}
+        path: target/${{ matrix.config.target }}/release/${{ matrix.config.output }}
         retention-days: 30
-
-  build-extension:
-    name: Extension Build - ${{ matrix.config.name }}
-    runs-on: ${{ matrix.config.os }}
-    strategy:
-      matrix:
-        config:
-          - name: "Windows x64"
-            os: windows-latest
-            rid: win-x64
-            output: redmine-example.exe
-          - name: "macOS x64"
-            os: macos-latest
-            rid: osx-x64
-            output: redmine-example
-          - name: "macOS ARM64"
-            os: macos-latest
-            rid: osx-arm64
-            output: redmine-example
-          - name: "Linux x64"
-            os: ubuntu-latest
-            rid: linux-x64
-            output: redmine-example
-          - name: "Linux ARM64"
-            os: ubuntu-24.04-arm
-            rid: linux-arm64
-            output: redmine-example
-
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
-
-    - name: Cache NuGet packages
-      uses: actions/cache@v4
-      with:
-        path: ~/.nuget/packages
-        key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', '**/*.csproj') }}
-        restore-keys: |
-          ${{ runner.os }}-nuget-
-
-    - name: Restore dependencies
-      run: dotnet restore RedmineCLI.Extension.Example/RedmineCLI.Extension.Example.csproj
-
-    - name: Publish Extension Native AOT
-      run: |
-        dotnet publish RedmineCLI.Extension.Example/RedmineCLI.Extension.Example.csproj -c Release -r ${{ matrix.config.rid }} -p:PublishAot=true -p:StripSymbols=true --self-contained -o publish/extension/${{ matrix.config.rid }}
-
-    - name: Check extension binary size (Unix)
-      if: runner.os != 'Windows'
-      run: |
-        if [[ "$RUNNER_OS" == "macOS" ]]; then
-          BINARY_SIZE=$(stat -f%z "publish/extension/${{ matrix.config.rid }}/${{ matrix.config.output }}")
-        else
-          BINARY_SIZE=$(stat -c%s "publish/extension/${{ matrix.config.rid }}/${{ matrix.config.output }}")
-        fi
-        BINARY_SIZE_MB=$((BINARY_SIZE / 1024 / 1024))
-        echo "Extension binary size: ${BINARY_SIZE_MB}MB"
-
-    - name: Check extension binary size (Windows)
-      if: runner.os == 'Windows'
-      run: |
-        $BinarySize = (Get-Item "publish/extension/${{ matrix.config.rid }}/${{ matrix.config.output }}").Length
-        $BinarySizeMB = [math]::Round($BinarySize / 1024 / 1024, 2)
-        Write-Output "Extension binary size: ${BinarySizeMB}MB"
-
-    - name: Test extension execution
-      # Skip execution test for cross-compiled architectures
-      if: |
-        !(matrix.config.os == 'ubuntu-latest' && matrix.config.rid == 'linux-arm64') &&
-        !(matrix.config.os == 'macos-latest' && matrix.config.rid == 'osx-arm64' && runner.arch != 'ARM64')
-      run: publish/extension/${{ matrix.config.rid }}/${{ matrix.config.output }} info
-
-    - name: Upload extension artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: redmine-example-${{ matrix.config.rid }}
-        path: publish/extension/${{ matrix.config.rid }}/${{ matrix.config.output }}
-        retention-days: 30
-
-  benchmark:
-    name: Performance Benchmark
-    runs-on: ubuntu-latest
-    
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
-
-    - name: Cache NuGet packages
-      uses: actions/cache@v4
-      with:
-        path: ~/.nuget/packages
-        key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', '**/*.csproj') }}
-        restore-keys: |
-          ${{ runner.os }}-nuget-
-
-    - name: Restore dependencies
-      run: dotnet restore
-
-    - name: Build Native AOT for benchmark
-      run: |
-        dotnet publish RedmineCLI/RedmineCLI.csproj -c Release -r linux-x64 -p:PublishAot=true -p:StripSymbols=true --self-contained -o ./bin
-        chmod +x ./bin/redmine
-
-    - name: Benchmark startup time
-      run: |
-        echo "Measuring startup time..."
-        > startup_times.txt
-        for i in {1..10}; do
-          START=$(date +%s.%N)
-          ./bin/redmine --version > /dev/null 2>&1
-          END=$(date +%s.%N)
-          DURATION=$(echo "$END - $START" | bc)
-          echo "$DURATION" >> startup_times.txt
-          echo "Run $i: ${DURATION}s"
-        done
-        
-        # Calculate average
-        AVG=$(awk '{sum+=$1; count++} END {print sum/count}' startup_times.txt)
-        echo "Average startup time: ${AVG}s"
-
-    - name: Check binary startup time
-      run: |
-        # Quick startup time check (should be under 1 second for CI)
-        timeout 2s time ./bin/redmine --version
-        echo "Startup time check passed"

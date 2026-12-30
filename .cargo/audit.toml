@@ -1,0 +1,4 @@
+[advisories]
+# keyring の任意機能が参照する zbus と zvariant は Cargo.lock に載るだけで、どの OS でもビルドしない。
+# 確認方法: cargo tree --target all -i zbus
+ignore = ["RUSTSEC-2026-0724", "RUSTSEC-2026-0740", "RUSTSEC-2026-0741"]

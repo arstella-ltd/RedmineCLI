@@ -7,47 +7,30 @@
 ### 自動化されているプロセス
 
 1. **トリガー**: `v*`形式のタグがプッシュされると自動的にリリースワークフローが開始
-2. **ビルド**: 以下のプラットフォーム向けにNative AOTでコンパイル
-   - Windows x64 (zip形式)
-   - macOS x64/ARM64 (zip形式)
-   - Linux x64/ARM64 (zip形式)
-3. **複数バイナリのビルド**: 
-   - **redmine-cli**: メインのRedmineCLIアプリケーション
-   - **redmine-board**: Board拡張機能（フォームベース認証対応）
-4. **リリース作成**: GitHubリリースが自動作成（softprops/action-gh-release@v2使用）
-5. **checksums.txt生成**: 全アセット（redmine-cli、redmine-board両方）のSHA256ハッシュを自動生成
+2. **バージョンの照合**: タグと `Cargo.toml` の `version` が違う場合は、リリースを作らずに失敗
+3. **リリース作成**: GitHubリリースが自動作成（softprops/action-gh-release@v2使用）
+4. **ビルド**: 以下のプラットフォーム向けにテストとビルドを行い、`LICENSE` と `THIRD-PARTY-NOTICES.txt` を同梱した zip を添付
+   - Windows x64 (`win-x64`)
+   - macOS x64/ARM64 (`osx-x64`、`osx-arm64`)
+   - Linux x64/ARM64 (`linux-x64`、`linux-arm64`)
+5. **checksums生成**: 全アセットのSHA256ハッシュを `checksums-{version}.txt` に自動生成
 6. **Scoop更新**: scoop-bucketリポジトリで6時間ごとに自動チェック
-
-### バージョン表示ルール
-
-- **安定版** (v0.8.1): コミットハッシュなし → `0.8.1`
-- **プレリリース版** (v0.8.1-beta.1): コミットハッシュなし → `0.8.1-beta.1`
-- **開発版** (タグなし): コミットハッシュあり → `0.8.0+abc123...`
-
-リリースビルドでは `-p:IncludeSourceRevisionInInformationalVersion=false` を使用してコミットハッシュを除外します。これにより、リリース版では常にクリーンなバージョン番号が表示されます。
 
 ## 推奨されるリリースプロセス
 
 ### 1. リリース準備
 
-```bash
-# バージョンを決定（例: v0.9.0）
-VERSION=v0.9.0
-
-# CHANGELOGの更新（存在する場合）
-# テストの実行
-dotnet test
-
-# Native AOTビルドの確認（メインアプリケーション）
-dotnet publish RedmineCLI/RedmineCLI.csproj -c Release -r win-x64 -p:PublishAot=true
-
-# Native AOTビルドの確認（Board拡張）
-dotnet publish RedmineCLI.Extension.Board/RedmineCLI.Extension.Board.csproj -c Release -r win-x64 -p:PublishAot=true
-```
+1. `Cargo.toml` の `version` を更新する
+2. `cargo test` と `cargo build --release` を実行する（`Cargo.lock` も更新される）
+3. 依存クレートを変更していた場合は `python scripts/third-party-notices.py` を実行する
+4. 変更を取り込む
 
 ### 2. タグの作成とプッシュ
 
 ```bash
+# Cargo.toml の version と同じ番号にする
+VERSION=v0.10.0
+
 # タグを作成
 git tag -a $VERSION -m "Release $VERSION"
 
@@ -59,9 +42,7 @@ git push origin $VERSION
 
 GitHub Actionsによって以下が自動的に実行されます：
 
-1. 全プラットフォーム向けのバイナリビルド（zip形式）
-   - `redmine-cli-{version}-{platform}.zip`: メインアプリケーション
-   - `redmine-board-{version}-{platform}.zip`: Board拡張機能
+1. 全プラットフォーム向けのバイナリビルド（`redmine-cli-{version}-{platform}.zip`）
 2. リリースの作成（現在は即座に公開）
 3. checksums-{version}.txtの生成とアップロード（全バイナリのSHA256ハッシュを含む）
 
@@ -75,42 +56,7 @@ GitHub Actionsによって以下が自動的に実行されます：
    - バグ修正
    - Breaking Changes（ある場合）
 
-## 実装済みの機能
-
-### 現在のrelease.ymlの主な機能
-
-1. **最新のリリースアクション**
-   ```yaml
-   uses: softprops/action-gh-release@v2
-   ```
-   - 権限エラーを回避
-   - より柔軟な設定が可能
-
-2. **全プラットフォームでzip形式に統一済み**
-   - Windows/macOS/Linux全てzip形式
-   - 一貫性のあるアセット管理
-
-3. **checksums.txt自動生成**
-   ```yaml
-   uses: robinraju/release-downloader@v1.11
-   ```
-   - 全アセット（redmine-cli、redmine-board）のSHA256ハッシュを含む
-   - Scoop等のパッケージマネージャーで利用
-   - ファイル名: `checksums-{version}.txt`
-
-4. **バージョンの動的設定**
-   ```yaml
-   -p:Version=${{ steps.extract_version.outputs.version }}
-   -p:IncludeSourceRevisionInInformationalVersion=false
-   ```
-   - タグからバージョンを自動設定
-   - コミットハッシュを明示的に除外（MSBuild標準プロパティ）
-
-5. **Windows/Unix両対応のバージョン抽出**
-   - Windows: PowerShellスクリプト
-   - Unix: Bashスクリプト
-
-### 今後の改善案
+## 今後の改善案
 
 1. **ドラフトリリースの有効化**
    ```yaml
@@ -160,7 +106,7 @@ v<メジャー>.<マイナー>.<パッチ>-<プレリリース>.<番号>
 ### プレリリースのリリース手順
 
 ```bash
-# プレリリース版のタグを作成
+# Cargo.toml の version を 0.9.0-beta.1 にしてから、プレリリース版のタグを作成
 VERSION=v0.9.0-beta.1
 git tag -a $VERSION -m "Release $VERSION"
 git push origin $VERSION
@@ -178,8 +124,7 @@ git push origin $VERSION
    - Scoopは手動更新が必要
 
 3. **バージョン表示**
-   - コミットハッシュなし（例: `0.9.0-beta.1`）
-   - 正式リリースと同じ扱い
+   - `Cargo.toml` の値をそのまま表示（例: `0.9.0-beta.1`）
 
 ### プレリリースの進行例
 
@@ -250,23 +195,6 @@ git push origin main
    scoop hash https://github.com/arstella-ltd/RedmineCLI/releases/download/v$VERSION/redmine-cli-win-x64.zip
    # bucket/redmine.jsonのhashを更新
    ```
-
-## バージョン管理の技術詳細
-
-### MSBuildプロパティ
-
-RedmineCLIでは以下のMSBuildプロパティを使用してバージョンを制御：
-
-1. **Version**: 基本バージョン番号（例: `0.8.1`）
-2. **IncludeSourceRevisionInInformationalVersion**: コミットハッシュの付与を制御
-   - `false`: リリースビルド（ハッシュなし）
-   - `true`（デフォルト）: 開発ビルド（ハッシュあり）
-
-### なぜIncludeSourceRevisionInInformationalVersionを使用するか
-
-- **明示的**: 意図が明確（「InformationalVersionにソースリビジョンを含めない」）
-- **標準的**: MSBuildの公式プロパティ
-- **保守性**: 将来のMSBuildバージョンでも互換性が保たれる
 
 ## 注意事項
 

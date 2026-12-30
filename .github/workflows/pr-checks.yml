@@ -7,42 +7,44 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
-  issues: write
-  checks: write
+  security-events: write
 
 env:
-  DOTNET_VERSION: '9.0.x'
-  DOTNET_CLI_TELEMETRY_OPTOUT: 1
-  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
+  RUST_VERSION: '1.101.0'
+  CARGO_TERM_COLOR: always
 
 jobs:
   lint-and-format:
     name: Code Quality Checks
     runs-on: ubuntu-latest
-    
+
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
 
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
+    - name: Setup Rust
+      run: |
+        rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+        rustup default "$RUST_VERSION"
 
-    - name: Restore dependencies
-      run: dotnet restore
+    - name: Cache dependencies
+      uses: Swatinem/rust-cache@v2
 
     - name: Check format
-      run: dotnet format --verify-no-changes --verbosity diagnostic
+      run: cargo fmt --check
 
-    - name: Build with warnings as errors
-      run: dotnet build --configuration Release --no-restore -p:TreatWarningsAsErrors=true
+    - name: Run clippy
+      run: cargo clippy --all-targets --locked -- -D warnings
+
+    - name: Check third-party notices
+      run: |
+        python3 scripts/third-party-notices.py
+        git diff --exit-code THIRD-PARTY-NOTICES.txt
 
   security-scan:
     name: Security Scan
     runs-on: ubuntu-latest
-    
+
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
@@ -61,202 +63,52 @@ jobs:
       with:
         sarif_file: 'trivy-results.sarif'
 
-  test-coverage:
-    name: Test Coverage
+  dependency-check:
+    name: Dependency Vulnerability Check
     runs-on: ubuntu-latest
-    
+
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
 
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
+    - name: Install cargo-audit
+      uses: taiki-e/install-action@v2
       with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
+        tool: cargo-audit
 
-    - name: Restore dependencies
-      run: dotnet restore
-
-    - name: Run tests with coverage
-      run: dotnet test --configuration Release --collect:"XPlat Code Coverage" --results-directory ./coverage
-
-    - name: Generate coverage report
-      run: |
-        dotnet tool install -g dotnet-reportgenerator-globaltool
-        reportgenerator -reports:"./coverage/**/coverage.cobertura.xml" -targetdir:"./coverage/report" -reporttypes:"Html;Cobertura;MarkdownSummaryGithub;TextSummary"
-
-    - name: Check coverage threshold
-      run: |
-        COVERAGE=$(grep -oP 'Line coverage: \K[0-9.]+' ./coverage/report/Summary.txt)
-        echo "Current coverage: ${COVERAGE}%"
-        THRESHOLD=70
-        if (( $(echo "$COVERAGE < $THRESHOLD" | bc -l) )); then
-          echo "Error: Coverage ${COVERAGE}% is below threshold ${THRESHOLD}%"
-          exit 1
-        fi
-        echo "Coverage ${COVERAGE}% meets threshold ${THRESHOLD}%"
-
-    - name: Read coverage summary
-      id: read-coverage
-      if: github.event_name == 'pull_request'
-      run: |
-        echo "summary<<EOF" >> $GITHUB_OUTPUT
-        cat ./coverage/report/Summary.txt >> $GITHUB_OUTPUT
-        echo "EOF" >> $GITHUB_OUTPUT
-
-    - name: Add coverage summary to job summary
-      run: |
-        echo "## 📊 Code Coverage Report" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        cat ./coverage/report/SummaryGithub.md >> $GITHUB_STEP_SUMMARY
-
-    - name: Upload coverage report artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: coverage-report
-        path: ./coverage/report/
-        retention-days: 7
-
-    - name: Comment coverage on PR
-      if: github.event_name == 'pull_request'
-      uses: marocchino/sticky-pull-request-comment@v2
-      with:
-        header: coverage
-        path: ./coverage/report/SummaryGithub.md
-        message: |
-          ## 📊 Test Coverage Report
-          
-          <details>
-          <summary>📋 Detailed Text Summary</summary>
-          
-          ```
-          ${{ steps.read-coverage.outputs.summary }}
-          ```
-          
-          </details>
-          
-          📁 **[View Full HTML Report](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})** (Download artifacts → coverage-report)
-
-  aot-compatibility:
-    name: AOT Compatibility Check
-    runs-on: ubuntu-latest
-    
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
-
-    - name: Restore dependencies
-      run: dotnet restore
-
-    - name: Verify AOT compatibility
-      run: |
-        # Test that the project can be built with AOT enabled
-        dotnet build RedmineCLI/RedmineCLI.csproj -c Release -p:PublishAot=true -p:IsAotCompatible=true
-
-    - name: Check for AOT warnings
-      run: |
-        dotnet publish RedmineCLI/RedmineCLI.csproj -c Release -r linux-x64 -p:PublishAot=true -o aot-test 2>&1 | tee aot-build.log
-        
-        # Check for critical AOT warnings (excluding suppressed ones and third-party libraries)
-        # Exclude VYaml and Spectre.Console warnings as they are known issues in third-party libraries
-        CRITICAL_WARNINGS=$(grep -E "(IL[0-9]{4}|AOT)" aot-build.log | grep -v "IL2104\|IL3053\|VYaml\|Spectre.Console" | wc -l)
-        if [ $CRITICAL_WARNINGS -gt 0 ]; then
-          echo "Found $CRITICAL_WARNINGS critical AOT warnings:"
-          grep -E "(IL[0-9]{4}|AOT)" aot-build.log | grep -v "IL2104\|IL3053\|VYaml\|Spectre.Console"
-          echo "Please review and fix AOT compatibility issues"
-          exit 1
-        fi
-        echo "AOT compatibility check passed"
+    - name: Audit dependencies
+      run: cargo audit
 
   performance-regression:
     name: Performance Regression Test
     runs-on: ubuntu-latest
-    
+
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
 
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
-
-    - name: Build AOT binary
+    - name: Setup Rust
       run: |
-        dotnet publish RedmineCLI/RedmineCLI.csproj -c Release -r linux-x64 -p:PublishAot=true -o ./bin
+        rustup toolchain install "$RUST_VERSION" --profile minimal
+        rustup default "$RUST_VERSION"
+
+    - name: Cache dependencies
+      uses: Swatinem/rust-cache@v2
+
+    - name: Build
+      run: cargo build --release --locked
 
     - name: Check binary size
       run: |
-        BINARY_SIZE=$(stat -c%s "./bin/redmine")
-        BINARY_SIZE_MB=$((BINARY_SIZE / 1024 / 1024))
-        echo "Binary size: ${BINARY_SIZE_MB}MB"
-        
-        # Check size threshold (20MB max)
-        if [ $BINARY_SIZE_MB -gt 20 ]; then
-          echo "Error: Binary size ${BINARY_SIZE_MB}MB exceeds 20MB threshold"
-          exit 1
-        fi
-        echo "Binary size check passed"
+        size=$(stat -c%s target/release/redmine)
+        echo "Binary size: $size bytes"
+        test "$size" -le $((20 * 1024 * 1024))
 
-    - name: Measure startup time
+    - name: Check startup time
       run: |
-        chmod +x ./bin/redmine
-        
-        # Warm up
-        ./bin/redmine --version > /dev/null
-        
-        # Measure startup time (5 iterations)
-        TOTAL_TIME=0
-        for i in {1..5}; do
-          START_TIME=$(date +%s%N)
-          ./bin/redmine --version > /dev/null
-          END_TIME=$(date +%s%N)
-          TIME_MS=$(((END_TIME - START_TIME) / 1000000))
-          TOTAL_TIME=$((TOTAL_TIME + TIME_MS))
-          echo "Run $i: ${TIME_MS}ms"
-        done
-        
-        AVG_TIME=$((TOTAL_TIME / 5))
-        echo "Average startup time: ${AVG_TIME}ms"
-        
-        # Check startup time threshold (500ms max for CI environment)
-        if [ $AVG_TIME -gt 500 ]; then
-          echo "Error: Average startup time ${AVG_TIME}ms exceeds 500ms threshold"
-          exit 1
-        fi
-        echo "Startup time check passed"
-
-  dependency-check:
-    name: Dependency Vulnerability Check
-    runs-on: ubuntu-latest
-    
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
-
-    - name: Restore dependencies
-      run: dotnet restore
-
-    - name: List package vulnerabilities
-      run: dotnet list package --vulnerable --include-transitive --verbosity normal
-
-    - name: Check for high severity vulnerabilities
-      run: |
-        # This will fail if high severity vulnerabilities are found
-        dotnet list package --vulnerable --include-transitive --verbosity normal > vulns.txt
-        if grep -q "High\|Critical" vulns.txt; then
-          echo "High or Critical severity vulnerabilities found:"
-          cat vulns.txt
-          exit 1
-        fi
-        echo "No high or critical vulnerabilities found"
+        target/release/redmine --version > /dev/null
+        start=$(date +%s%N)
+        for _ in {1..10}; do target/release/redmine --version > /dev/null; done
+        average=$((($(date +%s%N) - start) / 10000000))
+        echo "Average startup time: ${average}ms"
+        test "$average" -le 500
